@@ -1,0 +1,52 @@
+name: lancedb-bench
+
+# Main path: one container, LanceDB embedded in the benchmark process.
+#   docker compose run --rm bench python scripts/ingest.py
+x-limits: &limits
+  cpuset: "0-3"      # 4 pinned cores
+  mem_limit: 8g
+  memswap_limit: 8g  # swap off
+
+services:
+  bench:
+    build: .
+    <<: *limits
+    command: ["db"]
+    environment:
+      - DATASET  # passed through from the host if set, default glove-200-cosine
+    volumes:
+      - ./data:/data:ro
+      - ./db:/db
+      - ./results:/results
+
+  # SIDE EXPERIMENT (profile "http"): HTTP wrapper around LanceDB, to measure wrapper overhead.
+  #   docker compose --profile http up -d --build lancedb-server
+  #   docker compose --profile http run --rm bench-http python -m lancedb_bench.harness
+  lancedb-server:
+    profiles: ["http"]
+    build:
+      context: .
+      args:
+        WITH_SERVER: "1"
+    <<: *limits
+    command: uvicorn lancedb_bench.server:app --host 0.0.0.0 --port 8000 --workers 1
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./db:/db:ro
+
+  bench-http:
+    profiles: ["http"]
+    build:
+      context: .
+      args:
+        WITH_SERVER: "1"
+    <<: *limits
+    depends_on:
+      - lancedb-server
+    environment:
+      - SERVER_URL=http://lancedb-server:8000
+    volumes:
+      - ./data:/data:ro
+      - ./db:/db:ro
+      - ./results:/results
