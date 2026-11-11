@@ -1,56 +1,47 @@
-"""`db <goal> <params...>` command line. Goals 1 and 8 are defined so far; 2-7 are still TBD with the class."""
+"""`db <goal> <params...>` command line (client side, talks to the db container over HTTP).
+
+Goals 1 and 8 are defined so far; 2-7 are still TBD with the class. The dataset comes from $DATASET
+(default cohere-small-100k), the server from $SERVER_URL.
+"""
+import os
 import sys
 import time
 
-import h5py
-import lancedb
-import numpy as np
-
-from lancedb_bench.config import DB_URI, get_dataset, read_info
+from lancedb_bench.client import Client
+from lancedb_bench.config import get_dataset
+from lancedb_bench.data import read_ground_truth, read_queries
 from lancedb_bench.metrics import calculate_recall_at_k, compute_latency_stats
 
-# Query settings for the CLI (see README: reference index)
-NPROBES = 100
-REFINE_FACTOR = 20
+# Query settings for the CLI (the reference setting; override with the environment)
+NPROBES = int(os.getenv("NPROBES", 20))
+REFINE_FACTOR = int(os.getenv("REFINE_FACTOR", 5))
 
-USAGE = """Usage (dataset from $DATASET, default glove-200-cosine):
+USAGE = """Usage (dataset from $DATASET, default cohere-small-100k):
   db 1 <id> <k>           KNN of a stored vector (the vector itself is excluded)
   db 8 <n_queries> <k>    batch KNN over the first n test queries, with recall@k and latency"""
 
 
-def search(table, metric: str, vec, k: int):
-    return (
-        table.search(vec).distance_type(metric).nprobes(NPROBES).refine_factor(REFINE_FACTOR)
-        .limit(k).select(["id", "_distance"])
-    )
+def goal_1(client: Client, ds, row_id: int, k: int) -> None:
+    data, _ = client.search(ds.name, id=row_id, k=k, nprobes=NPROBES, refine_factor=REFINE_FACTOR)
+    for rank, (i, d) in enumerate(zip(data["ids"], data["distances"]), 1):
+        print(f"{rank:>3}  id={i}  {ds.metric}_distance={d:.6f}")
 
 
-def goal_1(table, metric: str, row_id: int, k: int) -> None:
-    rows = table.search().where(f"id = {row_id}").select(["vector"]).limit(1).to_arrow()
-    if rows.num_rows == 0:
-        sys.exit(f"vector id {row_id} not found")
-    vec = np.array(rows["vector"][0].as_py(), dtype=np.float32)
-    res = search(table, metric, vec, k + 1).to_arrow()  # request k+1: the vector finds itself at distance 0
-    hits = [(i, d) for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist()) if i != row_id][:k]
-    label = "squared_l2_distance" if metric == "l2" else f"{metric}_distance"  # LanceDB l2 is squared
-    for rank, (i, d) in enumerate(hits, 1):
-        print(f"{rank:>3}  id={i}  {label}={d:.6f}")
-
-
-def goal_8(table, metric: str, n_queries: int, k: int) -> None:
-    with h5py.File(get_dataset().path, "r") as f:
-        queries = f["test"][:n_queries].astype(np.float32)
-        truth = f["neighbors"][:n_queries]
-    preds, times_ms = [], []
+def goal_8(client: Client, ds, n_queries: int, k: int) -> None:
+    queries = read_queries(ds.test_path, n_queries)[1]
+    truth, _ = read_ground_truth(ds.truth_path, len(queries))
+    if k > truth.shape[1]:
+        sys.exit(f"ground truth of {ds.name} has only {truth.shape[1]} neighbors per query, use k <= {truth.shape[1]}")
+    preds, total_ms, engine_ms = [], [], []
     for vec in queries:
-        query = search(table, metric, vec, k)
-        t0 = time.perf_counter_ns()
-        res = query.to_arrow()
-        times_ms.append((time.perf_counter_ns() - t0) / 1e6)
-        preds.append(res["id"].to_pylist())
-    print(f"queries={len(queries)} k={k} nprobes={NPROBES} refine_factor={REFINE_FACTOR}")
+        data, ms = client.search(ds.name, vec, k=k, nprobes=NPROBES, refine_factor=REFINE_FACTOR)
+        preds.append(data["ids"])
+        total_ms.append(ms)
+        engine_ms.append(data["engine_latency_ms"])
+    print(f"{ds.name}: queries={len(queries)} k={k} nprobes={NPROBES} refine_factor={REFINE_FACTOR}")
     print(f"recall@{k}: {calculate_recall_at_k(preds, truth, k)}")
-    print(f"latency: {compute_latency_stats(times_ms)}")
+    print(f"client total latency: {compute_latency_stats(total_ms)}")
+    print(f"server engine latency: {compute_latency_stats(engine_ms)}")
 
 
 def main() -> None:
@@ -68,10 +59,8 @@ def main() -> None:
         sys.exit(USAGE)
 
     ds = get_dataset()
-    metric = read_info(ds)["metric"]
-    table = lancedb.connect(DB_URI).open_table(ds.table)
     t0 = time.perf_counter()
-    (goal_1 if goal == 1 else goal_8)(table, metric, *params)
+    (goal_1 if goal == 1 else goal_8)(Client(), ds, *params)
     print(f"[goal {goal} took {(time.perf_counter() - t0) * 1000:.1f} ms including Python-side work]")
 
 

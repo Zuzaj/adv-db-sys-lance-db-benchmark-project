@@ -7,17 +7,19 @@ WORKDIR /workspace
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 
-# Set to 1 to also install FastAPI/uvicorn/httpx for the HTTP side experiment
-ARG WITH_SERVER=0
+# One image definition, two roles:
+#   ROLE=db      installs the LanceDB engine and the HTTP wrapper (the database container)
+#   ROLE=client  installs only the benchmark client libraries (no database engine)
+ARG ROLE=client
 
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project $( [ "$WITH_SERVER" = "1" ] && echo --extra server )
+    uv sync --frozen --no-dev --no-install-project $( [ "$ROLE" = "db" ] && echo --extra db )
 
 # Copy source code and install the project (registers the 'db' CLI script)
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev $( [ "$WITH_SERVER" = "1" ] && echo --extra server )
+    uv sync --frozen --no-dev $( [ "$ROLE" = "db" ] && echo --extra db )
 
 ENV PATH="/workspace/.venv/bin:$PATH"
 

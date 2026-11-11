@@ -7,24 +7,22 @@ readme = "README.md"
 authors = []
 requires-python = ">=3.12"
 
-# Pins tested together (see CLAUDE.md section 3)
+# Client side (benchmark client container): no database engine in here on purpose
 dependencies = [
-    "lancedb==0.40.0",
-    "pyarrow==26.0.0",
     "numpy==2.4.4",
-    "h5py==3.16.0",
-    "scikit-learn==1.8.0",
+    "pyarrow==26.0.0",
+    "httpx>=0.28.1",
     "psutil==7.2.2",
     "huggingface-hub>=0.26.0",
 ]
 
 [project.optional-dependencies]
-# Side experiment only: HTTP wrapper around LanceDB (src/lancedb_bench/server.py)
-server = [
+# Database side (db container): LanceDB engine plus the HTTP wrapper
+db = [
+    "lancedb==0.40.0",
     "fastapi>=0.115.6",
     "uvicorn[standard]>=0.34.0",
     "pydantic>=2.10.3",
-    "httpx>=0.28.1",
 ]
 
 [project.scripts]

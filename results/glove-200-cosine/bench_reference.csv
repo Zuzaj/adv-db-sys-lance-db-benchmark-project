@@ -1,3 +1,0 @@
-nprobes,refine_factor,exact,k,recall,p50_ms,p95_ms,p99_ms,mean_ms,qps,n_samples,peak_rss_mb,machine,cpu,cores,ram_gb,python,lancedb,pyarrow,numpy,on_battery,git_commit,db_size_mb
-20,5,False,10,0.6035,2.217,2.484,2.998,2.251,444.17,3000,218.39,macOS-26.6-arm64-arm-64bit,arm,8,17.2,3.12.12,0.40.0,26.0.0,2.4.4,True,997d72c+dirty,986.81
-20,5,False,100,0.5934,4.446,4.825,4.954,4.479,223.27,3000,221.62,macOS-26.6-arm64-arm-64bit,arm,8,17.2,3.12.12,0.40.0,26.0.0,2.4.4,True,997d72c+dirty,986.81
