@@ -1,9 +1,8 @@
-"""Client side: run the benchmark goal (db 8) for k = 10 and 100 on one or all datasets (`docker compose run --rm benchmark`).
+"""Client side: run the benchmark goal (db 1) for k = 10 and 100 on one or all baseline datasets (`docker compose run --rm benchmark`).
 
-The timing happens in the db container, next to the database (baseline section 3); this script only starts it and prints
-the summary. Rows are appended to /results/search.csv in the db container: one per (dataset, k, accuracy setting).
-Dataset: $DATASET (default glove-200-angular), or `--dataset NAME`, or `all`. A k above the true neighbors per
-query of a dataset (10 for uform-wiki-1m) is rejected by the server and reported as skipped.
+Reads test.csv and ground_truth.csv from DATA_DIR (/data, read-only), sends each query individually over HTTP to
+POST /search, records both client end-to-end latency and DB-internal latency, and appends rows to RESULTS_DIR/search.csv.
+Dataset: $DATASET (default glove-200-angular), or `--dataset NAME`, or `all` (5 baseline datasets).
 """
 import argparse
 import sys
@@ -26,7 +25,7 @@ def main() -> None:
         for k in args.k:
             print(f"\n{ds.name}, k={k}")
             try:
-                out = client.goal(8, ds.name, [args.n_queries, k])
+                out = client.goal(1, ds.name, [args.n_queries, k])
             except InvalidParameters as exc:
                 print(f"  skipped: {exc}")
                 continue
