@@ -35,8 +35,8 @@ def cpu_model() -> str:
     return platform.processor() or platform.machine()
 
 
-def identity(dataset: str) -> dict:
-    return {"group": GROUP, "system": SYSTEM, "version": version("lancedb"), "dataset": dataset}
+def identity(dataset: str, db_version: str | None = None) -> dict:
+    return {"group": GROUP, "system": SYSTEM, "version": db_version or version("lancedb"), "dataset": dataset}
 
 
 def machine() -> dict:

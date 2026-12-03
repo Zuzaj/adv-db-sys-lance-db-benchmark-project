@@ -1,23 +1,27 @@
 """HTTP wrapper around the embedded LanceDB database: the service of the db container.
 
-The db container holds all dataset files (mounted read-only as /data), the LanceDB directory (DB_URI) and the results
-directory. The client container sends goals to POST /goal/{n} (`db <goal> <params...>`); the goals, including the
-timed benchmark (goal 8), run here next to the database, so the measured times do not include the client-server hop.
-Populating (scripts/populate.py) runs in the db image, not through HTTP; it calls POST /reload afterwards so cached
-table handles see the new data.
+Stateless service exposing:
+  GET  /health     Docker healthcheck
+  GET  /info       versions, CPU/RAM, and current DB process RSS
+  GET  /datasets   state of all registered datasets and indexes
+  POST /reload     clear cached table handles so the latest versions are opened
+  POST /search     single vector KNN search (raw float32 body -> ids + internal db_ms), used by client-timed Goal 1
+  POST /goal/{n}   run DB-side goals (2-7, 10-11, 13-14, 17)
 """
 import os
 import platform
+import time
 from typing import Any
 
 import lancedb
+import numpy as np
 import psutil
 import pyarrow
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from lancedb_bench.config import DATASETS, DB_URI, get_dataset
-from lancedb_bench.goals import GOAL_FUNCTIONS, Context, InvalidParameters, NotReady
+from lancedb_bench.goals import GOAL_FUNCTIONS, Context, InvalidParameters, NotReady, search
 from lancedb_bench.metrics import dir_size_mb
 from lancedb_bench.spec import parse_params
 
@@ -52,6 +56,8 @@ def health():
 
 @app.get("/info")
 def info():
+    proc = psutil.Process()
+    rss_mb = round(proc.memory_info().rss / (1024 * 1024), 1)
     return {
         "lancedb": lancedb.__version__,
         "pyarrow": pyarrow.__version__,
@@ -60,6 +66,7 @@ def info():
         "cores": psutil.cpu_count(logical=True),
         "cores_allowed": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "ram_gb": round(psutil.virtual_memory().total / 1e9, 1),
+        "rss_mb": rss_mb,
     }
 
 
@@ -91,9 +98,35 @@ def reload():
     return {"status": "reloaded"}
 
 
+@app.post("/search")
+async def search_single(dataset: str, k: int, nprobes: int, request: Request):
+    """Run one vector KNN search from raw float32 request bytes; returns ids and internal db_ms."""
+    body = await request.body()
+    vec = np.frombuffer(body, dtype=np.float32)
+    for attempt in (1, 2):
+        ctx = get_context(dataset)
+        try:
+            ctx.check_k(k)
+        except InvalidParameters as exc:
+            raise HTTPException(422, str(exc))
+        if vec.size != ctx.dim:
+            raise HTTPException(422, f"expected vector of {ctx.dim} float32 values ({ctx.dim * 4} bytes), got {vec.size}")
+        try:
+            t0 = time.perf_counter_ns()
+            res = search(ctx, vec, k, nprobes=nprobes)
+            db_ms = (time.perf_counter_ns() - t0) / 1e6
+            return {"ids": res["id"].to_pylist(), "db_ms": db_ms}
+        except Exception:
+            if attempt == 2:
+                raise
+            _contexts.pop(dataset, None)
+
+
 @app.post("/goal/{goal}")
 def run_goal(goal: int, req: GoalRequest):
-    """Run one goal. 422: invalid parameters, 409: a precondition is missing (no clustering yet), 503: no table."""
+    """Run one DB-side goal. 422: invalid parameters, 409: missing precondition, 503: no table."""
+    if goal == 1:
+        raise HTTPException(422, "goal 1 (benchmark) runs from the client via POST /search")
     try:
         values = parse_params(goal, req.params)
     except ValueError as exc:
@@ -101,8 +134,7 @@ def run_goal(goal: int, req: GoalRequest):
     for attempt in (1, 2):
         ctx = get_context(req.dataset)
         try:
-            out = GOAL_FUNCTIONS[goal](ctx, *values)
-            break
+            return GOAL_FUNCTIONS[goal](ctx, *values)
         except InvalidParameters as exc:
             raise HTTPException(422, str(exc))
         except NotReady as exc:
@@ -110,7 +142,4 @@ def run_goal(goal: int, req: GoalRequest):
         except Exception:
             if attempt == 2:
                 raise
-            _contexts.pop(req.dataset, None)  # stale handle (table rebuilt or old versions cleaned up since it was opened): reopen once
-    if goal == 4:
-        _contexts.pop(req.dataset, None)  # the clustering added a column and a table version
-    return out
+            _contexts.pop(req.dataset, None)  # stale handle (table rebuilt or old versions cleaned up): reopen once
