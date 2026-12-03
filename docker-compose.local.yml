@@ -1,0 +1,21 @@
+# Local development override: caps container resources for smaller machines (4 GB RAM, limited cores).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d db
+#   DATASET=cohere-small-100k docker compose -f docker-compose.yml -f docker-compose.local.yml run --rm populate
+#   DATASET=cohere-small-100k docker compose -f docker-compose.yml -f docker-compose.local.yml run --rm benchmark
+
+services:
+  db:
+    cpuset: "0-1"
+    mem_limit: 4g
+    memswap_limit: 4g
+
+  populate:
+    cpuset: "0-1"
+    mem_limit: 4g
+    memswap_limit: 4g
+
+  benchmark:
+    cpuset: "2"
+    mem_limit: 1g
+    memswap_limit: 1g

@@ -5,4 +5,5 @@ data/
 db/
 results/
 .git/
-.idea
+.idea/
+.claude/

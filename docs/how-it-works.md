@@ -1,37 +1,40 @@
 # How the code works
 
 This document walks through the whole project: what each file does, what happens when you run a command, and why it
-was written that way. It describes the code as it is now (two containers, six datasets, CSV import from Hugging Face,
-goals 1-8 of the class baseline). The README has the commands; this file explains what is behind them.
+was written that way. It describes the code as it is now (two containers, five baseline datasets plus optional
+`uform-wiki-1m`, CSV import from Hugging Face, two-part DDL, stateless `POST /search`, and active goals 1–7, 10–11,
+13–14, 17 of the class baseline). The README has the commands; this file explains what is behind them.
 
 ## 1. The big picture
 
 ```
    Hugging Face repo zuzaj/ADB: <dataset>/{train.csv, test.csv, ground_truth.csv, manifest.json}
                 |
-                |  scripts/download.py  (on the host, or the files are already on the server)
+                |  docker compose run --rm download  (or scripts/download.py on the host)
                 v
         data/<dataset>/{train.csv, test.csv, ground_truth.csv, manifest.json}
                 |
-                | mounted read-only as /data
+                | mounted read-only as /data in both db and benchmark
                 v
- +----------------------------------------+   HTTP :8000   +--------------------------------+
- | db container (lancedb_server)          | <------------- | benchmark container (client)   |
- |  server.py (FastAPI) -> goals.py       |   one goal     |  db <goal> <params...> (cli.py)|
- |  scripts/populate.py (same image, once)| -------------> |  scripts/bench.py              |
- |  LanceDB in /db, results in /results   |   result lines |  no data, no database engine   |
- +----------------------------------------+                +--------------------------------+
+ +----------------------------------------+   HTTP :8000   +---------------------------------------+
+ | db container (lancedb_server)          | <------------- | benchmark container (client)          |
+ |  server.py (stateless FastAPI)         |  /goal/{n}     |  db <goal> <params...> (cli.py)       |
+ |  goals.py + scripts/ddl.py + populate  |  /search       |  Goal 1 per-query timing (client.py)  |
+ |  LanceDB in /db, /results/build.csv    | -------------> |  /data:ro, /results/search.csv        |
+ |                                        |  ids + db_ms   |  no database engine (no lancedb)      |
+ +----------------------------------------+                +---------------------------------------+
 ```
 
 Four ideas shape the design:
 
-1. **The database and the client are separate containers**, even though LanceDB is an embedded library. LanceDB only runs
-   inside some process, so that process is a small HTTP service (`server.py`). This was agreed in class for all databases.
-2. **All dataset files are in the db container** (read-only), so every group works with identical train, test and
-   ground-truth files. The test queries and the ground truth stay in files; only the train vectors are loaded into the
-   database. The client holds no data and no database engine: it only sends goals.
-3. **The goals and the benchmark run inside the db container**, next to the database. Each search call is timed there, so the
-   measured latency does not include the client-server hop (baseline section 3).
+1. **The database and the client are separate containers**, even though LanceDB is an embedded library. LanceDB runs inside
+   a stateless FastAPI service (`server.py`) in the `db` container. This was agreed in class for all databases.
+2. **Dataset files stay outside the database** (`/data:ro`): only `train.csv` is loaded into LanceDB; `test.csv` and
+   `ground_truth.csv` are read directly by the client during Goal 1 (and by `populate.py`/`check_setup.py` on the db side).
+   The client image still has **no `lancedb` dependency**.
+3. **Goal 1 measures both client end-to-end and DB-internal latency**: the client sends each query vector individually
+   to `POST /search` (raw `float32` bytes), records the HTTP round-trip (`p50_ms..p99_ms`) alongside the server's internal
+   `db_ms` (`db_p50_ms..db_p99_ms`), computes `recall@k`, and appends to `/results/search.csv`.
 4. **Everything about a dataset comes from its files plus one line in a registry.** Dimension and row count are read from
    the files; only the distance metric must be declared, because the CSVs do not say which one the ground truth uses.
 
@@ -39,22 +42,24 @@ Four ideas shape the design:
 
 | File | Runs in | What it does |
 |---|---|---|
-| `src/lancedb_bench/config.py` | both | Paths from environment variables, the dataset registry (name to metric), `Dataset` paths, search settings, `index_defaults()`, `INDEX_PARAMS` |
-| `src/lancedb_bench/spec.py` | both | The eight goals, their parameters and types, the usage text |
-| `src/lancedb_bench/data.py` | db | Streaming readers for `train.csv`, `test.csv`, `ground_truth.csv` |
-| `src/lancedb_bench/metrics.py` | db | Recall@k, latency percentiles, folder size, `PeakRss` (memory sampling) |
-| `src/lancedb_bench/results.py` | db | The two result files `build.csv` and `search.csv` |
-| `src/lancedb_bench/goals.py` | db | Goals 1-8: queries, K-means, the timed benchmark |
-| `src/lancedb_bench/server.py` | db | FastAPI service around LanceDB |
-| `src/lancedb_bench/client.py` | client | HTTP client |
-| `src/lancedb_bench/cli.py` | client | The `db <goal> <params...>` command with exit codes |
-| `scripts/download.py` | host | Downloads the datasets from Hugging Face into `data/<dataset>/` |
-| `scripts/populate.py` | db | Uploads everything: `ingest.py`, `build_index.py`, recall check, one row in `build.csv` |
-| `scripts/ingest.py` | db | `train.csv` into a LanceDB table |
-| `scripts/build_index.py` | db | IVF_PQ vector index and BTree index |
-| `scripts/check_setup.py` | db | Verifies the whole setup, per dataset |
-| `scripts/bench.py` | client | Runs goal 8 for k = 10 and 100 and prints the summary |
-| `Dockerfile`, `docker-compose.yml` | host | The images and the three services |
+| `src/lancedb_bench/config.py` | both | Paths, `BASELINE_DATASETS` / `EXTRA_DATASETS`, `LOAD_BATCH_ROWS=50000`, `RANDOM_SEED=42`, index defaults |
+| `src/lancedb_bench/spec.py` | both | Active goals (`1–7`, `10–11`, `13–14`, `17`), `parse_ids`, unavailable/TBD goals (`8–9`, `12`, `15–16`), usage text |
+| `src/lancedb_bench/data.py` | both | Streaming readers for `train.csv`, `test.csv`, `ground_truth.csv` |
+| `src/lancedb_bench/metrics.py` | both | Recall@k, latency percentiles, folder size, `PeakRss` (memory sampling) |
+| `src/lancedb_bench/results.py` | both | The two 14-column result files `build.csv` and `search.csv` |
+| `src/lancedb_bench/goals.py` | db | Active DB-side goals (`2–7`, `10–11`, `13–14`, `17`) and range/KNN search helpers |
+| `src/lancedb_bench/legacy_goals.py` | unused | Preserved legacy goals (`goal_3`..`goal_6`: modulo filter & K-means from earlier draft) |
+| `src/lancedb_bench/server.py` | db | Stateless FastAPI service (`/goal/{n}`, `/search`, `/datasets`, `/info`, `/health`, `/reload`) |
+| `src/lancedb_bench/client.py` | client | HTTP client + Goal 1 per-query benchmark runner (`run_benchmark`) |
+| `src/lancedb_bench/cli.py` | client | The `db <goal> <params...>` command with exit codes 0, 1, 2 |
+| `scripts/ddl.py` | db | Two-part DDL: Part 1 schema/empty table (before load), Part 2 IVF_PQ + BTree indexes (after load) |
+| `scripts/download.py` | download/host | Downloads datasets from Hugging Face into `DATA_DIR/<dataset>/` and prints size + SHA-256 |
+| `scripts/populate.py` | db | Runs DDL schema + `ingest.py` + `build_index.py` + recall check -> 14-column row in `build.csv` |
+| `scripts/ingest.py` | db | Calls `ddl.create_schema`, streams `train.csv` (50,000-row batches), spot-checks 10 seeded random IDs |
+| `scripts/build_index.py` | db | Calls `ddl.create_indexes` (IVF_PQ + BTree + `optimize()`) |
+| `scripts/check_setup.py` | db | Verifies files, manifest, indexes, exact search (`--all-queries`), and active goals |
+| `scripts/bench.py` | client | Runs Goal 1 (`db 1 1000 <k>`) for k = 10 and 100 across the 5 baseline datasets |
+| `Dockerfile`, `docker-compose.yml`, `docker-compose.local.yml` | host | Images, server limits (`12g`/`2g`), `download` service, and 4 GB local override |
 
 ## 3. Configuration and the dataset registry (`config.py`)
 
@@ -203,49 +208,28 @@ IVF_PQ in short: k-means splits the vectors into `num_partitions` groups; each v
 (`num_sub_vectors` bytes) instead of its full 4 x `dim` bytes. This is why the index is only 10 to 48 MB for tables of
 hundreds of MB, and why it is approximate.
 
-### 6.3 The goals (`src/lancedb_bench/goals.py`)
+### 6.3 The goals (`src/lancedb_bench/goals.py` and `client.py`)
 
-Each goal is a function of a `Context` (the open table, the dataset, row count, dimension and `max_k`, the largest allowed
-k: 100, or the true neighbors per query of the dataset if fewer). It returns `{"lines": [...], "note": "..."}`: the result
-lines and an information line for stderr. Bad parameters raise `InvalidParameters` (a k above `max_k`, an id outside
-`0..rows-1`, a radius outside 0 to 2, a percent outside 1 to 100); a missing precondition raises `NotReady`.
-
-The vector query is `search(vec).distance_type(metric).limit(k).select(["id", "_distance"])` with either
-`nprobes(...).refine_factor(5)` or `bypass_vector_index()` (exact search, used by `check_setup.py`), and an optional
-`where(..., prefilter=True)`. `_distance` is selected explicitly because LanceDB adds it anyway and warns on every call
-otherwise. Neighbor goals use `neighbors_of`: look the stored vector up by id, ask for k + 1 neighbors, drop the vector itself.
-
-| Goal | How it works |
-|---|---|
-| 1 | `neighbors_of(id, k)` |
-| 2 | `neighbors_of(id, 100)`, keep distance <= radius; the count goes to the note |
-| 3 | `neighbors_of(id, k, where="id % 100 < percent")`: the prefilter is applied before the vector search |
-| 4 | `load_unit_vectors` reads the table (`to_arrow()`), orders it by id and scales to unit length; `kmeans()` takes ids 0..clusters-1 as start centers and runs exactly `iterations` rounds of: assign every vector to the center with the largest dot product (= cosine), set each center to the mean of its members (an empty cluster keeps its center), in chunks of 20,000 rows. No random numbers. The labels are those of the last assignment. They are stored with `add_columns(cluster_id int32)` and `merge_insert("id")`, a bitmap index on `cluster_id` and `optimize()`. The time goes to `kmeans_s` in `build.csv` |
-| 5 | Reads `cluster_id` of the row |
-| 6 | `neighbors_of(id, k, where="cluster_id = <cluster of id>")` |
-| 7 | Fetches both vectors and computes `1 - a.b / (|a||b|)` in float64 |
-| 8 | `run_setting` for each `nprobes` in `NPROBES_SETTINGS`, see below |
-
-**Goal 8, the benchmark** (`run_setting`). For one accuracy setting it first runs the 200 warm-up queries (discarded), then
-3 passes over the first n test queries, one at a time and one thread. The timed region is the whole search call (building
-the query, running it, getting the Arrow result) measured with `perf_counter_ns`; turning the ids into Python lists happens
-outside it, and only in the first pass, from which recall@k comes (overlap with the first k ground-truth ids, divided by k,
-averaged). p50, p95 and p99 are taken over all 3 x n latencies. One row per (dataset, k, setting) is appended to
-`/results/search.csv`; the note shows the peak memory of the run and the lowest `nprobes` with recall@10 of at least 0.95 (the
-baseline's headline number).
+Active DB-side goals (`2–7`, `10–11`, `13–14`, `17`) live in `goals.py`, taking a `Context` and returning
+`{"lines": [...], "note": "..."}`. Goal `1` (`db 1 <n_queries> <k>`) is client-driven in `Client.run_benchmark` (`client.py`)
+so every query crosses HTTP (`POST /search` with raw float32 bytes) and records both client end-to-end latency
+(`p50_ms..p99_ms`) and DB-internal latency (`db_p50_ms..db_p99_ms`). Goals `8`/`9` (dropped) and `12`/`15`/`16` (TBD)
+are rejected by `spec.parse_params` with exit code 2. Legacy clustering and modulo-filter code is preserved unused in
+`src/lancedb_bench/legacy_goals.py`.
 
 ### 6.4 The HTTP wrapper (`src/lancedb_bench/server.py`)
 
-A FastAPI app, started with `uvicorn lancedb_bench.server:app` (one worker). At import it opens the LanceDB folder
-`DB_URI`. It keeps a cache `dataset name -> Context`.
+A stateless FastAPI app, started with `uvicorn lancedb_bench.server:app` (one worker). At import it opens `DB_URI` and
+caches `dataset name -> Context`.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` | Used by the Docker healthcheck |
-| `GET /info` | Server environment: LanceDB and pyarrow versions, cores (and how many are allowed), RAM |
-| `GET /datasets` | For each registry dataset: whether its table exists, rows, dimension, table size, and every index (name, type, columns, unindexed rows, size, metric) |
-| `POST /reload` | Clears the cache, so the next goal opens the latest version |
-| `POST /goal/{n}` | Runs goal n with `{"dataset": ..., "params": [...]}` and returns `{"lines": [...], "note": ...}` |
+| `GET /health` | Docker healthcheck |
+| `GET /info` | Server environment: LanceDB and pyarrow versions, cores, RAM, current DB process RSS |
+| `GET /datasets` | Fresh status of every registered dataset, row counts, sizes, and indexes |
+| `POST /reload` | Clears cached table handles so the next call opens the latest version |
+| `POST /search` | Single vector KNN search from raw `float32` request bytes -> `{"ids": [...], "db_ms": ...}` |
+| `POST /goal/{n}` | Runs DB-side goal `n` (`2–7`, `10–11`, `13–14`, `17`) with `{"dataset": ..., "params": [...]}` |
 
 `POST /goal/{n}` converts the parameters with `spec.parse_params` and calls the function in `goals.py`. Status codes: 422
 invalid parameters (including an unknown dataset), 409 a precondition is missing (goal 5 or 6 before goal 4), 503 the table

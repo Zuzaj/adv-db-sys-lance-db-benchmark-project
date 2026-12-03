@@ -3,16 +3,16 @@
 Authors: Zuzanna Jarlaczyńska, Tomasz Strycharz
 Course: Advanced Database Systems 2026
 
-Vector-search benchmark of **LanceDB** (open-source, embedded) on six datasets
-(`cohere-small-100k`, `nytimes-256-angular`, `pubmed-arxiv`, `uform-wiki-1m`, `glove-200-angular`,
-`ccnews-nomic-768-normalized`), prepared once and published in the Hugging Face dataset repo `zuzaj/ADB`.
-The database runs in its own container behind a small HTTP wrapper and a separate client container sends the
+Vector-search benchmark of **LanceDB** (open-source, embedded) on five baseline datasets
+(`cohere-small-100k`, `nytimes-256-angular`, `pubmed-arxiv`, `glove-200-angular`,
+`ccnews-nomic-768-normalized`; `uform-wiki-1m` is kept optional outside `all` because its ground truth has only 10
+neighbors), prepared once and published in the Hugging Face dataset repo `zuzaj/ADB`.
+The database runs in its own container behind a stateless HTTP wrapper and a separate client container sends the
 goals, as agreed in class for all databases, embedded ones included. The commands, goals, parameters and result files follow
-the class document "Common Baseline for the Vector Database Project" (proposals, not yet approved by the class). Adding a
-dataset needs one line of configuration (section 4).
+the class document "Common Baseline for the Vector Database Project". Adding a dataset needs one line of configuration (section 4).
 
-> Status: work in progress. Goals 1-8 follow the baseline proposals; the class has not approved them yet.
-> The results in section 8 are first runs (a native run of the new goals and an earlier Docker run), not the final benchmark.
+> Status: updated to the Common Baseline PDF (active goals 1–7, 10–11, 13–14, 17; client-side + DB-side latency; two-part DDL).
+> The measurements in section 8 are from earlier runs (archived in `results/legacy/`) before the schema and goal-numbering migration; fresh runs on the new schema are pending.
 
 ## 1. Choice of technology
 
@@ -72,58 +72,61 @@ or a larger `refine_factor` reduce the loss (section 8).
 
 ```
  db container (lancedb_server)                        benchmark container (client)
- +---------------------------------------+  HTTP :8000  +------------------------------+
- | /data: all dataset files (read-only)  | <----------- | db <goal> <params...>        |
- | /db: LanceDB directory, /results      |  one goal    | no data, no database engine  |
- | FastAPI wrapper (server.py)           | -----------> | prints the result lines      |
- | goals 1-8 and their timing (goals.py) |  result      +------------------------------+
- | embedded LanceDB                      |
- +---------------------------------------+
+ +---------------------------------------+  HTTP :8000  +-----------------------------------+
+ | /data: dataset files (read-only)      | <----------- | db <goal> <params...>             |
+ | /db: LanceDB directory, /results      |  /goal/{n}   | /data:ro (test queries & truth)   |
+ | Stateless FastAPI wrapper (server.py) |  /search     | /results (writes search.csv)      |
+ | DB-side goals & single-query /search  | -----------> | Goal 1 client+DB timing (client)  |
+ | embedded LanceDB                      |  ids + db_ms | no database engine (no lancedb)   |
+ +---------------------------------------+              +-----------------------------------+
 ```
 
-- The **db container** holds everything about the data: all dataset files (`train.csv`, `test.csv`, `ground_truth.csv`,
-  `manifest.json`, mounted read-only as `/data`), the LanceDB directory and `/results`. `docker compose run --rm populate`
-  (the same image, run once) loads and indexes the data; the wrapper runs the goals, including the timed benchmark.
-- The **benchmark (client) container** runs the `db <goal> <params...>` command, sends the goal over HTTP and prints the
-  answer. It has no data and no database engine (`lancedb` is not even installed there).
-- All dataset files are in the db container, so every group using the same files works with identical train, test and
-  ground-truth data. The test queries and the ground truth are read from files by the benchmark and are not stored in the database.
-- The benchmark (goal 8) runs inside the db container and times each search call there, so the measured latency does not
-  include the client-server hop (baseline section 3).
-- Both containers are built from the same `Dockerfile` with a `ROLE` argument (`db` or `client`); `docker-compose.yml`
-  limits the db container to 4 pinned cores and 8 GB RAM with swap off.
+- The **db container** holds the embedded LanceDB database (`/db`), read-only dataset files (`/data`), and `/results`,
+  behind a stateless FastAPI wrapper (`server.py`) exposing `/goal/{n}` and `POST /search`. `docker compose run --rm populate`
+  (the same image, run once) runs the two-part DDL, loads `train.csv`, builds indexes, and appends to `/results/build.csv`.
+- The **benchmark (client) container** runs the `db <goal> <params...>` CLI and `scripts/bench.py` with **no database engine**
+  (`lancedb` is not installed). It mounts `/data:ro` and `/results` so Goal 1 reads `test.csv` and `ground_truth.csv`,
+  sends each query individually to `POST /search` (measuring both end-to-end client latency and DB-internal latency),
+  computes `recall@k`, and appends to `/results/search.csv`.
+- The **download service** (`docker compose run --rm download`) reuses the client image with `/data` mounted read-write to
+  fetch datasets from Hugging Face and print file sizes and SHA-256 checksums.
+- Both images are built from one `Dockerfile` (`ROLE=db` or `ROLE=client`). `docker-compose.yml` defaults to the baseline
+  server limits (`db`/`populate`: 4 cores `0-3`, 12 GB RAM, swap off; `benchmark`: 1 core `4`, 2 GB RAM, swap off),
+  overridable via env vars or `docker-compose.local.yml` (4 GB DB / 1 GB client for smaller local machines).
 
 | Path | Purpose |
 |---|---|
-| `scripts/download.py` | Download the datasets from Hugging Face into `data/<dataset>/` (mounted into the db container) |
-| `scripts/populate.py` | db side: upload everything in one command (load, indexes, recall check, one row in `build.csv`); exits with 1 if a dataset fails |
-| `scripts/ingest.py` | db side: stream `train.csv` into a LanceDB table and verify it (used by `populate.py`) |
-| `scripts/build_index.py` | db side: build IVF_PQ and BTree indexes, `optimize()`, print sizes (used by `populate.py`) |
-| `scripts/check_setup.py` | db side: check that the whole setup works for each dataset (section 9) |
-| `scripts/bench.py` | client side: runs goal 8 for k = 10 and 100 and prints the summary |
-| `src/lancedb_bench/goals.py` | db side: goals 1-8 (queries, K-means, the timed benchmark) |
-| `src/lancedb_bench/server.py` | db side: the FastAPI wrapper (`/goal/{n}`, `/datasets`, `/info`, `/health`, `/reload`) |
-| `src/lancedb_bench/spec.py` | The goals and their parameters (shared by CLI and server) |
-| `src/lancedb_bench/client.py` | client side: HTTP client |
+| `scripts/ddl.py` | db side: two-part DDL (Part 1: Arrow schema / empty table before load; Part 2: IVF_PQ + BTree indexes after load) |
+| `scripts/download.py` | Download datasets from Hugging Face into `DATA_DIR/<dataset>/` and print size + SHA-256 checksum |
+| `scripts/populate.py` | db side: run DDL schema + load + DDL indexes + recall check, append one 14-column row to `build.csv` |
+| `scripts/ingest.py` | db side: call `ddl.create_schema`, stream `train.csv` in 50,000-row batches, spot-check 10 seeded random IDs |
+| `scripts/build_index.py` | db side: call `ddl.create_indexes` (IVF_PQ + BTree + `optimize()`), return `(index_s, index_type, index_mb)` |
+| `scripts/check_setup.py` | db side: verify files, manifest, indexes, exact search (`--all-queries` for whole test set), and active goals |
+| `scripts/bench.py` | client side: runs Goal 1 (`db 1 1000 <k>`) for k = 10 and 100 across the 5 baseline datasets |
+| `src/lancedb_bench/goals.py` | db side: active DB-side goals (`2–7`, `10–11`, `13–14`, `17`) and range/KNN search helpers |
+| `src/lancedb_bench/legacy_goals.py` | Unused legacy goals from earlier draft (modulo filter and K-means clustering) |
+| `src/lancedb_bench/server.py` | db side: stateless FastAPI wrapper (`/goal/{n}`, `/search`, `/datasets`, `/info`, `/health`, `/reload`) |
+| `src/lancedb_bench/spec.py` | Active goals (`1–7`, `10–11`, `13–14`, `17`) and unavailable/TBD goals (`8–9`, `12`, `15–16`), shared by CLI & server |
+| `src/lancedb_bench/client.py` | client side: HTTP client + Goal 1 per-query benchmark runner (`run_benchmark`) |
 | `src/lancedb_bench/cli.py` | The `db` command (client side), exit codes 0, 1, 2 |
-| `src/lancedb_bench/results.py` | The two result files, `build.csv` and `search.csv` |
-| `src/lancedb_bench/config.py` | Paths, the dataset registry (name -> metric) and index defaults |
+| `src/lancedb_bench/results.py` | The two 14-column result files, `build.csv` and `search.csv` |
+| `src/lancedb_bench/config.py` | Paths, `BASELINE_DATASETS` / `EXTRA_DATASETS`, index defaults, `LOAD_BATCH_ROWS=50000`, `RANDOM_SEED=42` |
 | `src/lancedb_bench/data.py` | Streaming readers for the CSV formats |
 | `src/lancedb_bench/metrics.py` | Recall, latency percentiles, sizes, peak-memory sampling |
-| `results/` | `build.csv` and `search.csv` (small result files, committed), older per-dataset folders |
+| `results/` | `build.csv` and `search.csv` (new schema); earlier-schema runs archived in `results/legacy/` |
 
 A detailed walk-through of how the code works is in [`docs/how-it-works.md`](docs/how-it-works.md).
 
 ## 3. Prerequisites
 
-- Linux (macOS also works natively; numbers differ, see section 8)
+- Linux (macOS and Windows also work natively; numbers differ, see section 8)
 - Docker or Podman with Compose for the two-container setup, or Python 3.12 and [`uv`](https://docs.astral.sh/uv/) to run natively
-- Network access to Hugging Face, and disk: the six `train.csv` files are about 17.8 GB in total (0.96, 1.0, 4.2, 3.5, 3.0
-  and 5.2 GB), plus the LanceDB directory, roughly the size of the raw vectors per dataset (about 5.3 GB for all six,
+- Network access to Hugging Face, and disk: the five baseline `train.csv` files are about 14.4 GB in total (0.96, 1.0, 4.2, 3.0
+  and 5.2 GB), plus the LanceDB directory (roughly the raw float32 vector size per dataset, about 4.3 GB for all five,
   more while old table versions exist)
-- Docker: the db container is pinned to cores 0-3 with an 8 GB limit, so Docker Desktop needs at least 4 CPUs and 8 GB RAM
-  (Settings, Resources)
-- Memory: ingest streams the CSV in batches of 10,000 rows, so it needs far less than the file size
+- Docker: default server limits in `docker-compose.yml` are 4 cores + 12 GB RAM (`db`) and 1 core + 2 GB RAM (`benchmark`).
+  On smaller local machines, pass `-f docker-compose.yml -f docker-compose.local.yml` (4 GB DB / 2 cores, 1 GB client / 1 core)
+- Memory: ingest streams the CSV in batches of 50,000 rows (`LOAD_BATCH_ROWS`), so it needs far less than the file size
 
 Pinned versions (`pyproject.toml`, `uv.lock`): lancedb 0.40.0 (db container only), pyarrow 26.0.0, numpy 2.4.4,
 psutil 7.2.2.
@@ -159,9 +162,11 @@ All four files of a dataset live in `data/<dataset>/`, which the db container mo
 | `cohere-small-100k` | 100,000 | 768 | 1,000 | 1000 | 0.96 GB | cosine |
 | `nytimes-256-angular` | 290,000 | 256 | 10,000 | 1000 | 1.0 GB | cosine (angular) |
 | `pubmed-arxiv` | 400,335 | 768 | 1,000 | 1000 | 4.2 GB | cosine |
-| `uform-wiki-1m` | 1,000,000 | 256 | 100,000 | 10 | 3.5 GB | cosine (unit-norm vectors; ground-truth distances are cosine) |
 | `glove-200-angular` | 1,183,514 | 200 | 10,000 | 100 | 3.0 GB | cosine (angular) |
 | `ccnews-nomic-768-normalized` | 495,328 | 768 | 1,000 | 100 | 5.2 GB | cosine (normalized vectors) |
+
+(`uform-wiki-1m` has only 10 ground-truth neighbors and is skipped in the main baseline; it remains in `config.EXTRA_DATASETS`
+so explicit `--dataset uform-wiki-1m` still works, while `DATASET=all` runs the five baseline datasets above.)
 
 (For the first three, the value of 1000 comes from the notes of the conversion that prepared the files; we checked it
 for `cohere-small-100k`.)
@@ -194,39 +199,51 @@ reach recall@10 of 0.95 have tuned values in `config.INDEX_PARAMS` (section 8.2)
 the goals reject a k that is too large for the dataset (exit code 2).
 
 Limits: LanceDB's L2 `_distance` is the squared distance, so if you add an L2 dataset, compare against the ground
-truth with `check_setup.py` (it prints the difference between the two distance conventions). The goals 1-7 use fixed
-`nprobes=20` and `refine_factor=5` (override with `NPROBES` and `REFINE_FACTOR` in the db container); goal 8 sweeps
-`nprobes` over 5, 10, 20, 50, 100 and 200 (`NPROBES_SETTINGS`) with `refine_factor=5`. These settings are the same for every dataset.
+truth with `check_setup.py` (it prints the difference between the two distance conventions). DB-side goals (`2–7`, `10–11`,
+`13–14`, `17`) use fixed `nprobes=20` and `refine_factor=5` (override with `NPROBES` and `REFINE_FACTOR` in the db container);
+Goal 1 sweeps `nprobes` over 5, 10, 20, 50, 100 and 200 (`NPROBES_SETTINGS`) with `refine_factor=5`.
 
 ## 5. Design and implementation process
 
-1. **Early single-container test.** First the whole pipeline was built and measured with LanceDB called in-process on
-   VIBE `glove-200-cosine` (HDF5): exact search reproduced the ground truth, and the IVF_PQ index and the
-   `nprobes` / `refine_factor` trade-offs were measured (end of section 8). That code was replaced by the CSV import below
-   and is only in the first commit (`33e2d9c`).
-2. **Two-container split.** As agreed in class, the database and the client run in separate containers, also for
-   embedded databases. The db container holds all dataset files, the database, the goals and the benchmark; the client
-   container only sends goals over HTTP. Both build from one `Dockerfile` (`ROLE=db` installs LanceDB, `ROLE=client` does not).
-3. **Schema (DDL as code).** `id: int64` (row position in `train.csv`), `vector: fixed_size_list<float32>[dim]`, one
-   table per dataset. Vectors must be float32: LanceDB cannot index uint8 vectors with L2. Goal 4 adds the column
-   `cluster_id` (int32, bitmap index).
-4. **Ingest.** `train.csv` is streamed in batches of 10,000 rows (up to 4 GB files, never loaded whole). Checks: row count,
-   ids equal the 0-based row position (the ground truth refers to them), and a few stored vectors equal the CSV.
-5. **Index.** IVF_PQ with the dataset's metric plus a BTree on `id`, then `optimize()`. Loading and indexing are timed
-   together as one number (`ingest_s`), and the index must reach recall@10 of at least 0.95 at some `nprobes` setting
-   (`populate.py` checks this on 200 test queries and warns otherwise).
-6. **Setup check.** `scripts/check_setup.py` verifies the whole chain per dataset in the db container (section 9).
-7. **Goals and benchmark.** Goals 1-7 are queries and K-means; goal 8 runs the benchmark protocol of the baseline:
-   200 warm-up queries, 3 passes over the first n test queries, recall@k against `ground_truth.csv`, p50, p95 and p99 of
-   the search call measured inside the db container, one row per accuracy setting in `search.csv`.
+### Database schema and DDL (`scripts/ddl.py`)
+
+Each dataset is stored in one LanceDB table named after the dataset with `-` replaced by `_` (for example `glove_200_angular`):
+
+| Column | Arrow / LanceDB Type | Meaning |
+|---|---|---|
+| `id` | `int64` | 0-based row position in `train.csv`; matches IDs in `ground_truth.csv` |
+| `vector` | `fixed_size_list<float32>[d]` | Float32 embedding with dimension `d` read from the dataset |
+
+The DDL lives in one file ([`scripts/ddl.py`](scripts/ddl.py)) with two marked parts:
+1. **Part 1 — Schema (before loading)**: drops and recreates an empty table (`db.create_table(..., schema=schema, mode="overwrite")`).
+2. **Part 2 — Indexes (after loading)**: creates `IvfPq(distance_type=..., num_partitions=..., num_sub_vectors=...)` on `vector` and `BTree()` on `id`, then runs `optimize(cleanup_older_than=timedelta(0))`.
+
+*(Random seeds: `RANDOM_SEED=42` fixes our sampling/spot-checks; `IvfPq` in LanceDB `0.40.0` does not expose a random seed parameter.)*
+
+### Step-by-step process
+
+1. **Early single-container test.** First the pipeline was built and measured in-process on VIBE `glove-200-cosine` (HDF5);
+   exact search reproduced the ground truth and IVF_PQ trade-offs were measured (first commit `33e2d9c`).
+2. **Two-container split.** As agreed in class, the database and the client run in separate containers, also for embedded
+   databases. Both build from one `Dockerfile` (`ROLE=db` installs LanceDB, `ROLE=client` does not).
+3. **DDL & Ingest.** `scripts/ingest.py` calls `ddl.create_schema`, streams `train.csv` in batches of 50,000 rows (`LOAD_BATCH_ROWS`)
+   into `table.add(...)`, verifies row count and 0-based row IDs, and spot-checks 10 seeded random IDs (`RANDOM_SEED`).
+4. **Index.** `scripts/build_index.py` calls `ddl.create_indexes` (IVF_PQ + BTree + `optimize()`). `scripts/populate.py`
+   records `ingest_s` (loading) and `index_s` (indexing + optimize) alongside `index_type`, `db_mb`, `index_mb`, and
+   `peak_mem_mb` in `results/build.csv`, and checks that the index reaches `recall@10 >= 0.95` on 200 test queries.
+5. **Setup check.** `scripts/check_setup.py` verifies files, manifest, indexes, exact search (`--all-queries` for whole test set),
+   approximate search, and active DB-side goals.
+6. **Goals and benchmark.** Active goals (`1–7`, `10–11`, `13–14`, `17`) follow the Common Baseline PDF. Goal 1 runs from the
+   client container, sending one `POST /search` per query to measure both client end-to-end latency (`p50_ms`..`p99_ms`) and
+   DB-internal search latency (`db_p50_ms`..`db_p99_ms`), writing all 14 columns to `results/search.csv`. Legacy clustering
+   and modulo-filter code from the earlier draft is retained unused in `src/lancedb_bench/legacy_goals.py`.
 
 ## 6. Goals and how they are addressed
 
-The goals and their parameters follow the baseline document (proposals). The `db` command runs on the client side and calls
-the wrapper (dataset from `DATASET`, default `glove-200-angular`). A goal prints one result per line to stdout (`id distance`,
-nearest first, unless stated otherwise), notes go to stderr. Exit code: 0 success, 2 invalid parameters (including a k above
-the dataset's true neighbors per query), 1 any other failure. Every neighbor goal leaves out the vector itself (it asks for
-k + 1 and drops it). The vector search inside the db container is:
+The goals and their parameters follow the Common Baseline PDF (section 8). The `db` command runs on the client side
+(dataset from `DATASET`, default `glove-200-angular`). A goal prints one result per line to stdout (`id distance`, nearest
+first, unless stated otherwise), notes go to stderr. Exit code: `0` success, `2` invalid parameters (or dropped/TBD goals),
+`1` any other failure. Neighbor goals exclude the query vector(s) themselves. The vector search inside the db container is:
 
 ```python
 table.search(vec).distance_type(metric).nprobes(20).refine_factor(5).limit(k).select(["id", "_distance"])
@@ -234,17 +251,24 @@ table.search(vec).distance_type(metric).nprobes(20).refine_factor(5).limit(k).se
 
 | Goal | Command | Logic |
 |---|---|---|
-| 1 | `db 1 <id> <k>` | Looks up the vector by id (BTree), searches k + 1 neighbors with the dataset's metric, drops the vector itself. |
-| 2 | `db 2 <id> <radius>` | Searches the 100 nearest neighbors (at most 100 results) and keeps those with distance <= radius; the number of results goes to stderr. |
-| 3 | `db 3 <id> <k> <percent>` | Same as goal 1 with the prefilter `id % 100 < percent` (`where(..., prefilter=True)`). |
-| 4 | `db 4 <clusters> <iterations>` | K-means in numpy inside the db container (outside the engine): unit-length vectors, cosine distance, ids 0 to clusters-1 as start centers, centers become member means, exactly `iterations` iterations, no early stop, no random numbers. The cluster id of every vector is stored in the column `cluster_id` (`merge_insert`, bitmap index). Prints `cluster_id size` per cluster; time goes to `kmeans_s` in `build.csv`. |
-| 5 | `db 5 <id>` | Reads `cluster_id` of the row; exit code 1 if goal 4 has not run yet. |
-| 6 | `db 6 <id> <k>` | Same as goal 1 with the prefilter `cluster_id = <cluster of id>`. |
-| 7 | `db 7 <id_a> <id_b>` | Fetches both stored vectors and prints the cosine distance (1 - cosine similarity, float64). |
-| 8 | `db 8 <n_queries> <k>` | The benchmark: for each `nprobes` in 5, 10, 20, 50, 100, 200 it runs 200 warm-up queries and 3 passes over the first n test queries (one at a time, ids only), prints recall@k and p50, p95, p99, and appends the rows to `/results/search.csv`. |
+| 1 | `db 1 <n_queries> <k>` | Client-driven benchmark: reads `test.csv` & `ground_truth.csv` from `/data`, sweeps `NPROBES_SETTINGS` (5..200), runs 200 warm-up queries + 3 passes over the first `n` test queries one at a time via `POST /search`, records client end-to-end (`p50_ms..p99_ms`) and DB-internal (`db_p50_ms..db_p99_ms`) latency + `recall@k` to `/results/search.csv`. |
+| 2 | `db 2 <id> <k>` | Looks up vector by id (BTree), searches `k + 1` neighbors with the dataset's metric, drops the vector itself. |
+| 3 | `db 3 <ids> <k>` | For each member in comma-separated `<ids>`, searches `k + len(ids)` neighbors excluding all members; prints `member_id id distance`. |
+| 4 | `db 4 <ids> <k>` | Set kNN: finds `k` smallest distances across all members of `<ids>`, deduplicated at minimum distance, members excluded. |
+| 5 | `db 5 <id> <radius>` | Range search: searches up to 100 nearest neighbors (excluding self) and keeps `distance <= radius`; count goes to stderr. |
+| 6 | `db 6 <ids> <radius>` | Union-of-spheres count: adaptive `.distance_range(upper_bound=...)` per member, counts distinct non-member IDs within `radius` (inclusive). |
+| 7 | `db 7 <id_a> <id_b> <k>` | Midpoint kNN: normalizes `id_a` and `id_b` to unit length, adds and re-normalizes, searches `k + 2` neighbors excluding both. |
+| 10 | `db 10 <id> <r_min> <r_max>` | Donut range search: `.distance_range(lower_bound=r_min, upper_bound=...)` with exact Python post-filter `r_min <= d <= r_max`, self excluded, max 100. |
+| 11 | `db 11 <ids> <radius>` | Batch analytics on DB server: pools distances of all non-self neighbors within `radius` for each member, prints `count mean median stddev variance` (population stddev/variance). |
+| 13 | `db 13 <id>` | Select: fetches stored vector by id and prints it as one space-separated line of numbers. |
+| 14 | `db 14 <id_from> <id_to>` | Range count: `table.count_rows(filter="id >= id_from AND id <= id_to")` (inclusive). |
+| 17 | `db 17 <id_a> <id_b>` | Fetches both stored vectors and prints their cosine distance (`1 - cosine_similarity`, float64). |
 
-Result files (columns as in the baseline): `build.csv` has one row per populate run (`ingest_s` is loading plus indexing,
-`peak_mem_mb` is the process RSS sampled every 100 ms with psutil); `search.csv` has one row per dataset, k and `nprobes`.
+*Unavailable goals (exit code 2)*: Goals `8` (clustering) and `9` (HNSW 0.95) were dropped in class; Goal `12` (Monte Carlo) and Goals `15`/`16` (insert/delete) are left TBD for now.
+
+Result files (14 columns each, matching baseline section 7):
+- `build.csv`: `group, system, version, dataset, ingest_s, index_s, index_type, db_mb, index_mb, peak_mem_mb, cpu, cores, ram_gb, date`
+- `search.csv`: `group, system, version, dataset, k, setting_name, setting_value, recall, p50_ms, p95_ms, p99_ms, db_p50_ms, db_p95_ms, db_p99_ms`
 
 ## 7. Roles
 
@@ -474,59 +498,47 @@ more index); and index builds are not exactly repeatable (about 0.01 recall betw
 
 ## 9. User manual and reproduction
 
-Each step prints what it did, and the scripts are safe to re-run. The commands below follow the standard commands of the
-baseline (section 2); the dataset comes from `DATASET` (default `glove-200-angular`, or `all`).
+Each step prints what it did, and the scripts are safe to re-run. The dataset comes from `DATASET` (default `glove-200-angular`,
+or `all` for the five baseline datasets).
 
-**1. Download the data** (on the host, once; needs `uv sync` and network access). The four files of each dataset go to
-`./data/<dataset>/`, which the db container mounts read-only as `/data`:
+**1. Download the data** (once; skipped on the course server where `/data` is pre-populated). Files go to `./data/<dataset>/`
+with file sizes and SHA-256 checksums printed:
 
 ```bash
+DATASET=cohere-small-100k docker compose run --rm download
+# or natively on the host:
 uv sync
-```
-
-```bash
 uv run python scripts/download.py --dataset cohere-small-100k
 ```
 
-`--dataset all` downloads all six (about 18 GB); files that already exist are skipped. If you have the data in the old
-layout (`data/train/<dataset>/train.csv` and `data/queries/<dataset>/...`), move the files so that every dataset folder holds
-all four files.
+`DATASET=all` downloads the five baseline datasets (~14.4 GB); existing files are skipped.
 
-**2. Run with Docker** (replace `docker compose` with `podman compose` if needed). Docker Desktop needs at least 4 CPUs
-and 8 GB RAM. Delete `./db` first if you want to start from an empty database.
+**2. Run with Docker** (replace `docker compose` with `podman compose` if needed). Default limits in `docker-compose.yml`
+match the course server (12 GB DB / 4 cores, 2 GB client / 1 core). For smaller local machines (4 GB DB / 2 cores, 1 GB client / 1 core),
+add `-f docker-compose.yml -f docker-compose.local.yml`. Delete `./db` first if you want to start from an empty database.
 
 ```bash
 docker compose build
 docker compose up -d db
-DATASET=cohere-small-100k docker compose run --rm populate                  # load + index, one row in results/build.csv
-DATASET=cohere-small-100k docker compose run --rm benchmark db 1 42 10      # goal 1: neighbors of vector 42
-DATASET=cohere-small-100k docker compose run --rm benchmark                 # goal 8 for k = 10 and 100, rows in results/search.csv
+DATASET=cohere-small-100k docker compose run --rm populate                  # DDL + load + index -> results/build.csv
+DATASET=cohere-small-100k docker compose run --rm benchmark db 2 42 10      # goal 2: neighbors of vector 42
+DATASET=cohere-small-100k docker compose run --rm benchmark                 # goal 1 for k = 10 and 100 -> results/search.csv
 ```
 
-The other goals: `db 2 <id> <radius>`, `db 3 <id> <k> <percent>`, `db 4 100 20`, `db 5 <id>`, `db 6 <id> <k>`,
-`db 7 <id_a> <id_b>`, `db 8 1000 10`. `docker compose run --rm benchmark db` prints the list.
+Other active goals: `db 1 <n_queries> <k>`, `db 3 <ids> <k>`, `db 4 <ids> <k>`, `db 5 <id> <radius>`, `db 6 <ids> <radius>`,
+`db 7 <id_a> <id_b> <k>`, `db 10 <id> <r_min> <r_max>`, `db 11 <ids> <radius>`, `db 13 <id>`, `db 14 <id_from> <id_to>`,
+`db 17 <id_a> <id_b>`. `docker compose run --rm benchmark db` prints the full list.
 
-To populate and check every dataset:
+To populate and check all five baseline datasets:
 
 ```bash
 DATASET=all docker compose run --rm populate
-```
-
-```bash
 DATASET=all docker compose run --rm populate python scripts/check_setup.py
+# Add --all-queries to verify exact search over the entire test set
 ```
 
-`populate.py` goes on with the next dataset if one fails and exits with 1 at the end; `check_setup.py` also exits with 1
-if any dataset fails, and a goal exits with 2 for invalid parameters, so all can be used in an automated run.
-
-Watch memory and CPU with `docker stats` in a second terminal. If a command prints `Killed` or exits with 137, the
-container ran out of memory: raise Docker's memory limit. `docker compose down` stops the containers and keeps `./db`.
-
-**What `check_setup.py` verifies** (it prints PASS, FAIL, WARN or INFO per line, and exits with 1 on any FAIL):
-the dataset files exist; the table's row count and dimension equal the manifest; the vector index exists, covers every row
-and uses the dataset's metric; exact (brute-force) search reproduces the ground truth (recall@10 at least 0.98 over 50
-queries), which catches a wrong metric or id mapping; approximate search through the index returns results (it passes with
-any recall above zero, so read the printed recall); and goals 1, 3 and 7 give sensible answers.
+`populate.py` continues with the next dataset if one fails and exits with 1 at the end; `check_setup.py` also exits with 1
+if any dataset fails, and `db` exits with 2 for invalid/unavailable parameters.
 
 **Without Docker** (after step 1; two terminals, same host):
 
@@ -534,44 +546,33 @@ any recall above zero, so read the printed recall); and goals 1, 3 and 7 give se
 uv sync --extra db
 DATASET=cohere-small-100k uv run python scripts/populate.py
 DATASET=cohere-small-100k uv run uvicorn lancedb_bench.server:app --port 8000     # terminal 1
-DATASET=cohere-small-100k uv run db 1 42 10                                       # terminal 2
+DATASET=cohere-small-100k uv run db 2 42 10                                       # terminal 2
 ```
 
 Notes:
 
-- The running server keeps table handles open. `populate.py` and `scripts/bench.py` call `POST /reload`, goal 4 refreshes
-  the handle itself, and a goal on an outdated handle is retried once on a fresh one.
-- `build_index.py` removes old table versions (so the reported size is the live size). LanceDB warns that this can
-  break other processes still reading an older version, so do not benchmark while it runs.
-- Goal 8 runs for many minutes (6 settings x (200 + 3 x n) searches, the high `nprobes` are slower), and the client waits without a timeout. Change the swept
-  settings with `NPROBES_SETTINGS=5,10,20,50,100,200` (db container) and the name of the group with `GROUP`.
+- The running server keeps table handles open. `populate.py` and `scripts/bench.py` call `POST /reload`, and stale handles are retried once after reopening.
+- `ddl.py` / `build_index.py` removes old table versions (`optimize(cleanup_older_than=0)`), so do not benchmark while indexing runs.
+- Goal 1 sends one HTTP `POST /search` per query across all `NPROBES_SETTINGS` (6 settings × (200 + 3 × n) queries). Override swept settings with `NPROBES_SETTINGS` and group name with `GROUP`.
 
 ## 10. Self-evaluation
 
-What worked: all six datasets can be imported (streamed, even the 5 GB files, with at most 1.5 GB of memory), indexed
-and queried through the two-container setup in Docker; exact search reproduces every dataset's ground truth, which
-also confirmed the metric of each dataset; and `scripts/check_setup.py` gives a single PASS/FAIL answer per dataset.
-Adding a dataset needs one line of configuration.
+What worked: all baseline datasets stream-ingest cleanly (50,000-row batches, low RAM even on 5 GB CSVs), index with IVF_PQ + BTree,
+pass exact-search ground-truth verification, and run through the two-container setup with stateless HTTP search and full Goal 1–17 coverage
+(excluding dropped/TBD goals). Adding a dataset takes one line in `config.py`.
 
 Shortcomings:
 
-- **Recall is tuned only enough to pass 0.95.** The default index parameters gave recall@10 from 0.98 down to 0.56 at
-  `nprobes=20` in the earlier Docker run (section 8.3). Three datasets got tuned parameters (section 8.2), checked natively with
-  200 test queries; the other three keep the defaults. The goals use fixed settings, the populate check only warns, and we
-  did not explore the best trade-off between index size, build time and speed.
-- **The measurements are first runs, not the benchmark.** The new setup was run for one dataset (`cohere-small-100k`),
-  natively and in Docker Desktop on a Mac, once each; the six-dataset run is from the earlier Docker layout, with 50
-  queries per dataset and no cold-cache run. Differences of about 0.01 to 0.04 recall between index builds are noise.
-  The other five datasets were populated with the new setup but not benchmarked (goal 8) or checked with `check_setup.py`,
-  and the benchmark client container is not CPU-pinned.
-- Peak memory is the RSS of the database process sampled every 100 ms (page cache not counted), not a cgroup measurement.
-  For goal 4 it includes the numpy copy of all vectors.
-- `check_setup.py` passes the approximate-search check with any recall above zero, so a poor index still shows PASS; read the printed recall.
-- Goals 1 to 8 exist but follow proposals the class has not approved. K-means runs outside the engine (numpy) and loads
-  all vectors into memory (about 1 GB for glove-200, not tested there); range search (goal 2) takes the 100 nearest
-  neighbors and filters them; the index-build sweep of the early glove test has not been rebuilt for the two-container setup.
-- The goal 2 radius of the baseline (about 10 results per test query) gives 0 to 100 results for stored vectors (section 8.1).
+- **Recall is tuned only enough to pass 0.95.** Three datasets (`glove-200-angular`, `nytimes-256-angular`, `pubmed-arxiv`) use tuned
+  `INDEX_PARAMS`; we have not yet explored the full Pareto frontier across `num_partitions`, `num_sub_vectors`, and `refine_factor`
+  or alternative LanceDB indexes (`IvfFlat`, `IvfSq`, `IvfHnswPq`).
+- **Fresh benchmark runs on the new schema are pending.** The results in section 8 (archived in `results/legacy/`) were collected on
+  Docker Desktop (Apple M3) before migrating to client-side per-query timing and the updated 14-column CSV schemas; native Linux
+  course-server runs with cold-cache measurements are still needed.
+- **Peak memory**: `PeakRss` samples process RSS every 100 ms (excluding OS page cache), not Linux cgroup `memory.peak`.
+- **Non-deterministic index training**: `IvfPq` in LanceDB `0.40.0` does not expose a random seed parameter, so repeated index builds
+  vary slightly in recall (~0.01).
+- **TBD goals**: Goals `12` (Monte Carlo), `15` (insert), and `16` (delete) are intentionally left TBD pending final class decisions.
 
-Future work: run the full benchmark protocol and sweeps in Docker for all datasets,
-ideally on native Linux with cold-cache runs; choose `nprobes`, `refine_factor` and index parameters per dataset
-for target recalls of 0.90, 0.95 and 0.99; and adapt the goals to what the class approves.
+Future work: run the full updated benchmark suite (`DATASET=all`) on the Linux course server with cold-cache runs, explore
+index-type trade-offs (e.g., `IvfHnswPq` / `IvfFlat` for `nytimes-256-angular` and `glove-200-angular`), and implement Goals 12, 15, and 16 once finalized.
