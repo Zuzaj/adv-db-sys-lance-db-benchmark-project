@@ -1,12 +1,12 @@
 """DB side: upload everything into the database in one command (`docker compose run --rm populate`).
 
-For each dataset, in the order of the baseline (section 6): load train.csv, build the vector index and the id index,
-check. It records ONE ingestion + index time (loading and indexing are not split), the database size and the peak
-memory (RSS sampled every 100 ms) in /results/build.csv, and checks that the index reaches recall@10 of at least 0.95
-at some nprobes setting (baseline section 3).
+For each dataset, in the order of the baseline (section 6): create schema, load train.csv in ~50,000-row batches,
+build the vector index and id index, check. Records ingest_s (loading), index_s (indexing + optimize), index_type,
+db_mb, index_mb, and peak_mem_mb (RSS sampled every 100 ms) in /results/build.csv, and checks that the index reaches
+recall@10 >= 0.95 at some nprobes setting (baseline section 3).
 
-Dataset: $DATASET (default glove-200-angular), or `--dataset NAME`, or `all`.
-It continues with the next dataset if one fails and exits with 1 at the end, so an automated run can detect the failure.
+Dataset: $DATASET (default glove-200-angular), or `--dataset NAME`, or `all` (5 baseline datasets).
+Continues with the next dataset if one fails and exits with 1 at the end.
 At the end it asks the running server (SERVER_URL) to reopen its tables.
 """
 import argparse
@@ -19,8 +19,8 @@ from build_index import build
 from ingest import ingest
 from lancedb_bench import results
 from lancedb_bench.config import DB_URI, NPROBES_SETTINGS, SERVER_URL, add_dataset_arg, select_datasets
-from lancedb_bench.goals import RECALL_TARGET, Context, run_setting
 from lancedb_bench.data import read_ground_truth, read_queries
+from lancedb_bench.goals import RECALL_TARGET, Context, run_setting
 from lancedb_bench.metrics import PeakRss, dir_size_mb
 
 RECALL_CHECK_QUERIES = 200
@@ -39,12 +39,24 @@ def check_index_recall(db, ds) -> None:
 
 def populate(db, ds, partitions: int | None, sub_vectors: int | None) -> None:
     with PeakRss() as peak:
-        seconds = ingest(db, ds) + build(db, ds, partitions, sub_vectors)
+        ingest_s = ingest(db, ds)
+        index_s, index_type, index_mb = build(db, ds, partitions, sub_vectors)
     check_index_recall(db, ds)
-    row = {**results.identity(ds.name), "ingest_s": round(seconds, 2), "db_mb": dir_size_mb(ds.table_dir),
-           "peak_mem_mb": round(peak.peak_mb), **results.machine(), "kmeans_s": ""}
+    row = {
+        **results.identity(ds.name),
+        "ingest_s": round(ingest_s, 2),
+        "index_s": round(index_s, 2),
+        "index_type": index_type,
+        "db_mb": dir_size_mb(ds.table_dir),
+        "index_mb": index_mb,
+        "peak_mem_mb": round(peak.peak_mb),
+        **results.machine(),
+    }
     results.append_rows("build.csv", results.BUILD_COLUMNS, [row])
-    print(f"  ingestion + index {seconds:.1f}s, database {row['db_mb']} MB, peak memory {row['peak_mem_mb']} MB -> build.csv")
+    print(
+        f"  ingest {row['ingest_s']}s, index {row['index_s']}s ({index_type}), "
+        f"database {row['db_mb']} MB (indexes {row['index_mb']} MB), peak memory {row['peak_mem_mb']} MB -> build.csv"
+    )
 
 
 def reload_server() -> None:

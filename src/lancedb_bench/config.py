@@ -19,17 +19,22 @@ HF_REPO = os.getenv("HF_REPO", "zuzaj/ADB")
 
 # Dataset name (= folder name in the Hugging Face repo) -> LanceDB distance type. To add a dataset, add a line here.
 # The CSVs carry no metric, so this is the single place that decides it (scripts/check_setup.py verifies it).
-DATASETS = {
+BASELINE_DATASETS = {
     "cohere-small-100k": "cosine",
     "nytimes-256-angular": "cosine",  # angular = cosine
     "pubmed-arxiv": "cosine",
-    "uform-wiki-1m": "cosine",  # unit-norm vectors, so cosine and inner product rank alike; ground truth distances are cosine
     "glove-200-angular": "cosine",  # angular = cosine
     "ccnews-nomic-768-normalized": "cosine",  # normalized vectors: cosine, dot and L2 rank alike
 }
-DEFAULT_DATASET = "glove-200-angular"  # the common default of the class baseline, so `db 1 443321 4` is valid
+EXTRA_DATASETS = {
+    "uform-wiki-1m": "cosine",  # skipped in main baseline (only 10 ground-truth neighbors); still runnable explicitly
+}
+DATASETS = {**BASELINE_DATASETS, **EXTRA_DATASETS}
+DEFAULT_DATASET = "glove-200-angular"  # the common default of the class baseline
 
 DATASET_FILES = ["train.csv", "test.csv", "ground_truth.csv", "manifest.json"]
+LOAD_BATCH_ROWS = int(os.getenv("LOAD_BATCH_ROWS", 50_000))  # baseline section 6: ~50,000 rows per batch
+RANDOM_SEED = int(os.getenv("RANDOM_SEED", 42))
 
 # Identity and results (common baseline, section 7: /results/build.csv and /results/search.csv)
 GROUP = os.getenv("GROUP", "07-strycharz-jarlaczynska")
@@ -91,16 +96,16 @@ def get_dataset(name: str | None = None) -> Dataset:
 
 
 def select_datasets(name: str | None) -> list[Dataset]:
-    """`all` selects every dataset in the registry; otherwise the named one (default: $DATASET or DEFAULT_DATASET)."""
+    """`all` selects the 5 baseline datasets; otherwise the named one (default: $DATASET or DEFAULT_DATASET)."""
     if (name or os.getenv("DATASET")) == "all":
-        return [Dataset(n) for n in DATASETS]
+        return [Dataset(n) for n in BASELINE_DATASETS]
     return [get_dataset(name)]
 
 
 def add_dataset_arg(parser) -> None:
     parser.add_argument(
         "--dataset", default=None,
-        help=f"dataset name or 'all' (default: $DATASET or {DEFAULT_DATASET}); known: {', '.join(DATASETS)}",
+        help=f"dataset name or 'all' (baseline 5; default: $DATASET or {DEFAULT_DATASET}); known: {', '.join(DATASETS)}",
     )
 
 

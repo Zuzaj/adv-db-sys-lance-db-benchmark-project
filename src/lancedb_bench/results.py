@@ -1,7 +1,7 @@
 """The two shared result files of the class baseline (section 7), written to RESULTS_DIR (/results):
 
-  build.csv   one row per populate run (and per K-means run, which fills kmeans_s of the latest row of the dataset)
-  search.csv  one row per (dataset, k, accuracy setting) of the benchmark goal (db 8)
+  build.csv   one row per populate run
+  search.csv  one row per (dataset, k, accuracy setting) of the benchmark goal (db 1)
 """
 import csv
 import os
@@ -14,8 +14,14 @@ import psutil
 from lancedb_bench.config import GROUP, RESULTS_DIR, SYSTEM
 
 ENV_COLUMNS = ["group", "system", "version", "dataset"]
-BUILD_COLUMNS = ENV_COLUMNS + ["ingest_s", "db_mb", "peak_mem_mb", "cpu", "cores", "ram_gb", "date", "kmeans_s"]
-SEARCH_COLUMNS = ENV_COLUMNS + ["k", "setting_name", "setting_value", "recall", "p50_ms", "p95_ms", "p99_ms"]
+BUILD_COLUMNS = ENV_COLUMNS + [
+    "ingest_s", "index_s", "index_type", "db_mb", "index_mb",
+    "peak_mem_mb", "cpu", "cores", "ram_gb", "date",
+]
+SEARCH_COLUMNS = ENV_COLUMNS + [
+    "k", "setting_name", "setting_value", "recall",
+    "p50_ms", "p95_ms", "p99_ms", "db_p50_ms", "db_p95_ms", "db_p99_ms",
+]
 
 
 def cpu_model() -> str:
@@ -29,8 +35,8 @@ def cpu_model() -> str:
     return platform.processor() or platform.machine()
 
 
-def identity(dataset: str) -> dict:
-    return {"group": GROUP, "system": SYSTEM, "version": version("lancedb"), "dataset": dataset}
+def identity(dataset: str, db_version: str | None = None) -> dict:
+    return {"group": GROUP, "system": SYSTEM, "version": db_version or version("lancedb"), "dataset": dataset}
 
 
 def machine() -> dict:
@@ -51,12 +57,16 @@ def append_rows(name: str, columns: list[str], rows: list[dict]) -> None:
 
 
 def set_last_value(name: str, dataset: str, column: str, value) -> bool:
-    """Fill `column` in the latest row of `dataset`. Returns False if the file has no row for the dataset."""
+    """Fill `column` in the latest row of `dataset` (preserving the file's existing header). Returns False if not found."""
     path = RESULTS_DIR / name
     if not path.exists():
         return False
     with open(path, newline="") as fh:
-        rows = list(csv.DictReader(fh))
+        reader = csv.DictReader(fh)
+        fieldnames = list(reader.fieldnames or BUILD_COLUMNS)
+        rows = list(reader)
+    if column not in fieldnames:
+        fieldnames.append(column)
     for row in reversed(rows):
         if row["dataset"] == dataset:
             row[column] = value
@@ -64,7 +74,7 @@ def set_last_value(name: str, dataset: str, column: str, value) -> bool:
     else:
         return False
     with open(path, "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=BUILD_COLUMNS)
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
     return True
