@@ -17,7 +17,6 @@ from lancedb_bench.metrics import recall_at_k
 
 MAX_RESULTS = 100  # a goal returns at most 100 results
 RECALL_TARGET = 0.95  # recall@10 every index has to reach at some setting (baseline section 3)
-RANGE_INITIAL_LIMIT = 1000  # adaptive initial limit for full-sphere goals (6, 11)
 
 
 class InvalidParameters(ValueError):
@@ -70,11 +69,6 @@ def check_radius(radius: float, name: str = "radius") -> None:
         raise InvalidParameters(f"{name} is a cosine distance from 0 to 2, got {radius}")
 
 
-def _inclusive_upper(bound: float) -> float:
-    """LanceDB distance_range is half-open [lower, upper); nudge upper slightly so exact boundary hits survive."""
-    return max(float(np.nextafter(np.float32(bound), np.float32(np.inf))), bound + 1e-6)
-
-
 def fetch_vector(ctx: Context, row_id: int) -> np.ndarray:
     ctx.check_id(row_id)
     rows = ctx.table.search().where(f"id = {row_id}").select(["vector"]).limit(1).to_arrow()
@@ -100,34 +94,36 @@ def search(
     nprobes: int = DEFAULT_NPROBES,
     where: str | None = None,
     exact: bool = False,
-    lower_bound: float | None = None,
-    upper_bound: float | None = None,
 ):
     """One KNN search returning an Arrow table of (id, _distance). `_distance` is selected explicitly because LanceDB
     adds it anyway (and warns on every call if it is not selected)."""
     q = ctx.table.search(vec).distance_type(ctx.ds.metric).limit(k).select(["id", "_distance"])
     if where:
         q = q.where(where, prefilter=True)
-    if lower_bound is not None or upper_bound is not None:
-        q = q.distance_range(lower_bound=lower_bound, upper_bound=upper_bound)
     q = q.bypass_vector_index() if exact else q.nprobes(nprobes).refine_factor(REFINE_FACTOR)
     return q.to_arrow()
 
 
-def range_search_all(ctx: Context, vec: np.ndarray, radius: float, nprobes: int = DEFAULT_NPROBES) -> list[tuple[int, float]]:
-    """All vectors within cosine distance `radius` (inclusive) using adaptive limits so dense spheres are not truncated."""
-    upper = _inclusive_upper(radius)
-    limit = min(RANGE_INITIAL_LIMIT, ctx.rows)
-    while True:
-        res = search(ctx, vec, limit, nprobes=nprobes, upper_bound=upper)
-        n = res.num_rows
-        if n < limit or limit >= ctx.rows:
-            break
-        limit = min(limit * 2, ctx.rows)
+def range_search_all(
+    ctx: Context, vec: np.ndarray, upper: float, lower: float | None = None
+) -> list[tuple[int, float]]:
+    """All vectors with cosine distance in [lower, upper] (exact, sorted by distance).
+
+    Flat scan: `bypass_vector_index()` + `distance_range`. The IVF_PQ index is approximate (unprobed partitions, PQ
+    distances), which would make a count or a statistic depend on nprobes. Used with the index, `distance_range` also
+    returned far too few rows in LanceDB 0.40.0 (1 instead of 43 on glove-200). `distance_range` is half-open
+    [lower, upper), so the upper bound is nudged and the result is post-filtered to be inclusive."""
+    kwargs = {"upper_bound": upper + 1e-6}
+    if lower is not None:
+        kwargs["lower_bound"] = lower
+    res = (
+        ctx.table.search(vec).distance_type(ctx.ds.metric).bypass_vector_index()
+        .distance_range(**kwargs).limit(ctx.rows).select(["id", "_distance"]).to_arrow()
+    )
     return [
         (int(i), float(d))
         for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist())
-        if d <= radius
+        if d <= upper and (lower is None or d >= lower)
     ]
 
 
@@ -207,9 +203,7 @@ def goal_6(ctx: Context, ids: list[int], radius: float) -> dict:
     exclude = set(ids)
     union_ids: set[int] = set()
     for member_id in ids:
-        for nbr_id, _ in range_search_all(ctx, vecs[member_id], radius):
-            if nbr_id not in exclude:
-                union_ids.add(nbr_id)
+        union_ids.update(nbr_id for nbr_id, _ in range_search_all(ctx, vecs[member_id], radius) if nbr_id not in exclude)
     return {"lines": [str(len(union_ids))]}
 
 
@@ -245,12 +239,7 @@ def goal_10(ctx: Context, row_id: int, r_min: float, r_max: float) -> dict:
     if r_min > r_max:
         raise InvalidParameters(f"r_min ({r_min}) must not be larger than r_max ({r_max})")
     vec = fetch_vector(ctx, row_id)
-    res = search(ctx, vec, MAX_RESULTS + 1, lower_bound=r_min, upper_bound=_inclusive_upper(r_max))
-    inside = [
-        (int(i), float(d))
-        for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist())
-        if i != row_id and r_min <= d <= r_max
-    ][:MAX_RESULTS]
+    inside = [(i, d) for i, d in range_search_all(ctx, vec, r_max, r_min) if i != row_id][:MAX_RESULTS]
     note = f"{len(inside)} results in [{r_min}, {r_max}]" + (" (limit of 100 reached)" if len(inside) == MAX_RESULTS else "")
     return {"lines": as_lines([p[0] for p in inside], [p[1] for p in inside]), "note": note}
 
@@ -261,9 +250,7 @@ def goal_11(ctx: Context, ids: list[int], radius: float) -> dict:
     vecs = fetch_vectors(ctx, ids)
     pooled: list[float] = []
     for member_id in ids:
-        for nbr_id, dist in range_search_all(ctx, vecs[member_id], radius):
-            if nbr_id != member_id:
-                pooled.append(dist)
+        pooled.extend(d for nbr_id, d in range_search_all(ctx, vecs[member_id], radius) if nbr_id != member_id)
     count = len(pooled)
     if count == 0:
         return {"lines": ["0 0.000000 0.000000 0.000000 0.000000"], "note": "no neighbors found within radius"}

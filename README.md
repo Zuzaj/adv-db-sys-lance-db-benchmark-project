@@ -256,9 +256,9 @@ table.search(vec).distance_type(metric).nprobes(20).refine_factor(5).limit(k).se
 | 3 | `db 3 <ids> <k>` | For each member in comma-separated `<ids>`, searches `k + len(ids)` neighbors excluding all members; prints `member_id id distance`. |
 | 4 | `db 4 <ids> <k>` | Set kNN: finds `k` smallest distances across all members of `<ids>`, deduplicated at minimum distance, members excluded. |
 | 5 | `db 5 <id> <radius>` | Range search: searches up to 100 nearest neighbors (excluding self) and keeps `distance <= radius`; count goes to stderr. |
-| 6 | `db 6 <ids> <radius>` | Union-of-spheres count: adaptive `.distance_range(upper_bound=...)` per member, counts distinct non-member IDs within `radius` (inclusive). |
+| 6 | `db 6 <ids> <radius>` | Union-of-spheres count: exact flat scan per member (`bypass_vector_index()` + `distance_range`, because the index is approximate and `distance_range` returned wrong counts with it), counts distinct non-member IDs within `radius` (inclusive). |
 | 7 | `db 7 <id_a> <id_b> <k>` | Midpoint kNN: normalizes `id_a` and `id_b` to unit length, adds and re-normalizes, searches `k + 2` neighbors excluding both. |
-| 10 | `db 10 <id> <r_min> <r_max>` | Donut range search: `.distance_range(lower_bound=r_min, upper_bound=...)` with exact Python post-filter `r_min <= d <= r_max`, self excluded, max 100. |
+| 10 | `db 10 <id> <r_min> <r_max>` | Donut range search: exact flat scan (`bypass_vector_index()` + `distance_range(r_min, r_max)`) with an inclusive Python post-filter, self excluded, max 100. |
 | 11 | `db 11 <ids> <radius>` | Batch analytics on DB server: pools distances of all non-self neighbors within `radius` for each member, prints `count mean median stddev variance` (population stddev/variance). |
 | 13 | `db 13 <id>` | Select: fetches stored vector by id and prints it as one space-separated line of numbers. |
 | 14 | `db 14 <id_from> <id_to>` | Range count: `table.count_rows(filter="id >= id_from AND id <= id_to")` (inclusive). |

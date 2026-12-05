@@ -71,9 +71,9 @@ Environment overrides: `DATA_DIR` (`./data`), `DB_URI` (`./db`), `RESULTS_DIR` (
 - **Non-deprecated APIs only**:
   - Empty table creation: `db.create_table(name, schema=schema, mode="overwrite")` (there is no `create_empty_table` in `0.40.0`).
   - Indexes: `table.create_index("vector", config=IvfPq(distance_type=..., num_partitions=..., num_sub_vectors=...))`, `BTree()`, `Bitmap()`.
-  - Queries: `.distance_type(metric)`, `.distance_range(lower_bound=..., upper_bound=...)`, `table.count_rows(filter=...)`.
+  - Queries: `.distance_type(metric)`, `.bypass_vector_index().distance_range(...)`, `table.count_rows(filter=...)`.
   - **Do not use** deprecated spellings: `create_index(metric=..., index_type=...)`, `create_scalar_index(...)`, or `.metric(...)`.
-- **`distance_range` is half-open `[lower_bound, upper_bound)`**: Nudge `upper_bound` slightly (`nextafter` / `+1e-6`) and post-filter `lower <= d <= upper` in Python for inclusive bounds. Also always pass `.limit(...)` explicitly (defaults to `10` if omitted).
+- **`distance_range` only with `bypass_vector_index()`**: with the IVF_PQ index in 0.40.0 it returns far too few rows (1 instead of 43 on glove-200). Range goals 6, 10, 11 use the flat scan (exact, about 0.13 s per member on glove-200). It is half-open `[lower, upper)`: nudge `upper` by `+1e-6` and post-filter for inclusive bounds. Always pass `.limit(...)` explicitly (defaults to `10` if omitted).
 - **No seed on `IvfPq` in `0.40.0`**: `IvfPq` does not expose a random seed parameter; fix `RANDOM_SEED` for sampling/spot-checks and note non-determinism in reports.
 - **Vector dtype**: Always store `fixed_size_list<float32>[dim]`. LanceDB cannot index `uint8` vectors with L2.
 - **Explicit `nprobes`**: LanceDB auto-tunes `nprobes` if omitted. Always pass `.nprobes(...)` and `.refine_factor(...)` explicitly.
