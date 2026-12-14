@@ -9,7 +9,7 @@ The database runs in its own container behind a stateless HTTP wrapper, and a se
 
 ## 1. Choice of technology
 
-LanceDB is an embedded vector database built on the Lance columnar format and Apache Arrow (pinned `0.40.0`). It runs inside the
+LanceDB is an embedded vector database built on the Lance columnar format and Apache Arrow (pinned `0.42.1`). It runs inside the
 calling process and keeps its tables in a local directory, like SQLite or DuckDB, so there is no database server to install.
 
 - The schema is defined in code (an Arrow schema) instead of SQL `CREATE TABLE`: `id: int64`, `vector: fixed_size_list<float32>[dim]`.
@@ -63,7 +63,7 @@ podman compose up -d db
 
 **Old CPU (the course server, Xeon E5-2609 v2, no AVX2):** the normal `lancedb` wheel is built for AVX2 and crashes there with
 `Illegal instruction` (exit code 132, [lancedb#3324](https://github.com/lancedb/lancedb/issues/3324)). On x86-64 Linux `pyproject.toml`
-therefore installs `lancedb-compat==0.40.0`, the same release built by the LanceDB maintainers for CPUs without AVX2 (same `lancedb` module).
+therefore installs `lancedb-compat==0.42.1`, the same release built by the LanceDB maintainers for CPUs without AVX2 (same `lancedb` module; the 0.40.0 compat wheel cannot be imported, its version lookup fails).
 Fallback if that wheel also fails: build LanceDB from source with `LANCEDB_FROM_SOURCE=1 podman compose build` (long build).
 The image build ends with a check that `import lancedb` works on the CPU.
 

@@ -6,7 +6,7 @@ If anything here contradicts what you observe in the code or runtime, trust your
 ## 1. Project Overview
 
 - **Course**: Advanced Database Systems 2026 (instructor: Igor Wojnicki), group `07-strycharz-jarlaczynska` (Zuzanna Jarlaczyńska, Tomasz Strycharz). Everything relevant must live on `main`.
-- **Technology**: **LanceDB** (open-source, embedded, pinned `0.40.0`) built on Apache Arrow (`26.0.0`) and the Lance columnar format.
+- **Technology**: **LanceDB** (open-source, embedded, pinned `0.42.1`) built on Apache Arrow (`26.0.0`) and the Lance columnar format.
 - **Architecture** (Podman only): two containers built from one [Dockerfile](Dockerfile) (`ROLE=db` vs `ROLE=client`), defined in [compose.yaml](compose.yaml):
   - **`db` (service `db`)**: embedded LanceDB behind a stateless FastAPI wrapper ([src/lancedb_bench/server.py](src/lancedb_bench/server.py)): `/load` (runs [scripts/load.py](scripts/load.py) in a child process), `/clean`, `/goal/{n}` (queries 2-12), `/search` (one kNN search, used by query 1), `/measure/start|stop` (cgroup CPU time and peak RAM, [measure.py](src/lancedb_bench/measure.py)), `/health`. Mounts the datasets read-only and `./db`.
   - **`benchmark` (service `benchmark`)**: the client, with **no `lancedb` dependency**: `db load|exec|clean|test` ([cli.py](src/lancedb_bench/cli.py)). Mounts the datasets and `./queries` read-only and `./results`. It reads the input files and the test plan, sends vectors over HTTP and times every step.
@@ -54,17 +54,17 @@ uv run python scripts/test_goals.py                      # end-to-end test on sy
 
 Environment overrides: `DATA_DIR` (`./data`), `DB_URI` (`./db`), `RESULTS_DIR` (`./results`), `SERVER_URL` (`http://localhost:8000`), `DATASET` (helper scripts only), `LOAD_BATCH_ROWS` (`50000`), `RANDOM_SEED` (`42`). The compose file sets no CPU or memory limits (64 GB RAM, ~100 GB disk, many cores; rootless Podman there has no `cpuset` controller).
 
-## 4. Verified LanceDB 0.40.0 Facts & Pitfalls
+## 4. Verified LanceDB Facts & Pitfalls (observed on 0.40.0, code tested on 0.42.1)
 
 - **Non-deprecated APIs only**:
-  - Empty table creation: `db.create_table(name, schema=schema, mode="overwrite")` (there is no `create_empty_table` in `0.40.0`).
+  - Empty table creation: `db.create_table(name, schema=schema, mode="overwrite")` (there is no `create_empty_table`).
   - **No indexes are created** (agreed rule: no index if the technology can run without one). Search is an exact flat scan via `.bypass_vector_index()`; `table.create_index(...)` is not used.
   - Queries: `.distance_type(metric)`, `.bypass_vector_index().distance_range(...)`, `table.count_rows(filter=...)`.
   - **Do not use** deprecated spellings: `create_index(metric=..., index_type=...)`, `create_scalar_index(...)`, or `.metric(...)`.
 - **`distance_range` only with `bypass_vector_index()`**: with an IVF_PQ index in 0.40.0 it returns far too few rows (1 instead of 43 on glove-200). Range queries (5-8, 11) use the flat scan (exact, about 0.13 s per member on glove-200). It is half-open `[lower, upper)`: nudge `upper` by `+1e-6` and post-filter for inclusive bounds. Always pass `.limit(...)` explicitly (defaults to `10` if omitted).
 - **No index, no index seed**: searches are deterministic; `RANDOM_SEED` only fixes sampling/spot-checks.
 - **Vector dtype**: Always store `fixed_size_list<float32>[dim]`. LanceDB cannot index `uint8` vectors with L2.
-- **CPU without AVX2**: the normal `lancedb` wheels are compiled with `target-cpu=haswell` (AVX2/FMA/F16C) and die with SIGILL on older CPUs (the course server, Xeon E5-2609 v2; lancedb#3324). On x86-64 Linux `pyproject.toml` installs `lancedb-compat==0.40.0` (same release and `lancedb` module, built for pre-Haswell CPUs); other platforms use `lancedb==0.40.0`. Fallback: `LANCEDB_FROM_SOURCE=1 podman compose build` compiles LanceDB with `RUSTFLAGS="-C target-cpu=x86-64-v2"` (see the [Dockerfile](Dockerfile)).
+- **CPU without AVX2**: the normal `lancedb` wheels are compiled with `target-cpu=haswell` (AVX2/FMA/F16C) and die with SIGILL on older CPUs (the course server, Xeon E5-2609 v2; lancedb#3324). On x86-64 Linux `pyproject.toml` installs `lancedb-compat==0.42.1` (same release and `lancedb` module, built for pre-Haswell CPUs; the 0.40.0 compat wheel is not importable because it looks up the version of a `lancedb` distribution); other platforms use `lancedb==0.42.1`. Fallback: `LANCEDB_FROM_SOURCE=1 podman compose build` compiles LanceDB with `RUSTFLAGS="-C target-cpu=x86-64-v2"` (see the [Dockerfile](Dockerfile)).
 - **Explicit exact search**: always call `.bypass_vector_index()` so a stray index can never make a query approximate (`check_setup.py` fails if the table has an index).
 - **Select `_distance` explicitly**: Call `.select(["id", "_distance"])` on vector searches — LanceDB appends `_distance` anyway and logs a warning per query if omitted.
 - **Metric conventions**: Cosine `_distance` is `1 - cosine_similarity` (matches ground truth to `~1e-7`). L2 `_distance` in LanceDB is squared L2.

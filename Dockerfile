@@ -19,7 +19,7 @@ FROM base AS wheel-0
 RUN mkdir /wheels
 
 FROM base AS wheel-1
-ARG LANCEDB_VERSION=0.40.0
+ARG LANCEDB_VERSION=0.42.1
 ARG CARGO_BUILD_JOBS=4
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev protobuf-compiler git curl ca-certificates \
