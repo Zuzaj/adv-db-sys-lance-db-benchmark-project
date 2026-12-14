@@ -33,6 +33,9 @@ ONE, TWO = [0], [6, 7]
 SET_POOL, SET_MIN, SET_MAX = 300, 10, 100  # set members: the first 5 of SET_POOL generated vectors with SET_MIN..SET_MAX neighbors inside the radius
 NOISE, SEED, K_KEEP = 0.3, 42, 300  # noise relative to the unit test vector (cosine distance ~0.04); neighbor distances kept per query
 K_KNN, K_TOTAL, K_OUTLIER, K_REVERSE, M_REVERSE = 10, 20, 10, 100, 200  # reverse kNN: k, and m candidates (group 02 test plan)
+# Query 11 returns the m nearest vectors x of V that have V among their k nearest neighbors. For the synthetic vector.csv, k=100 gives
+# (exact, computed from train.csv) 42 / 16 / 10 vectors for nytimes / glove / ccnews but 0 for cohere, which needs k=2000 (6 vectors).
+K_REVERSE_BY_DATASET = {"cohere-small-100k": 2000}
 RANKS = {"sphere": 50, "donut_min": 20, "donut_max": 60}  # neighbors inside the radius
 ID_FROM, ID_TO = 100, 109
 
@@ -118,7 +121,7 @@ def build(name: str) -> dict:
         f"8 set.csv {r_set}",
         "9 pair.csv",
         f"10 {ID_FROM} {ID_TO}",
-        f"11 {K_REVERSE} vector.csv {M_REVERSE}",
+        f"11 {K_REVERSE_BY_DATASET.get(name, K_REVERSE)} vector.csv {M_REVERSE}",
         f"12 set.csv {K_OUTLIER}",
     ]
     header = f"# test plan for {name} (paths relative to this folder or to data/{name}/); run: db test {name} --plan queries/{name}/test_plan.txt"

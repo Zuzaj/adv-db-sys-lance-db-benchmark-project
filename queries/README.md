@@ -38,7 +38,7 @@ Radii are midpoints between two neighbor distances (computed exactly from `train
 Agreed: query 4 uses the nearest-member definition and the database is searched as is (input vectors that are stored are
 returned at distance 0, nothing is excluded). Query 11 follows group 02's definition: candidates are the m nearest vectors of V
 (a larger m finds more), and x is a result when fewer than k other vectors are strictly closer to x than V (a tie with the
-k-th neighbor counts as in). Query 8 prints one line per input vector, `mean,median,stdev,variance` (population stdev and
+k-th neighbor counts as in). For the synthetic `vector.csv`, query 11 with k=100, m=200 returns 42, 16 and 10 vectors on nytimes, glove and ccnews but none on cohere, so the cohere plan uses k=2000 (6 vectors; exact counts computed from `train.csv`). Query 8 prints one line per input vector, `mean,median,stdev,variance` (population stdev and
 variance; `,,,` for an empty sphere). Query 12 counts the vector itself as the 1st neighbor if it is stored.
 Query 1 reports recall@k against `ground_truth.csv`; we run without an index (exact flat scan), so recall is about 1.0 (the rest are distance ties) and it passes at recall >= 0.95.
 Output of queries 2-12: the stored vectors, one per line, comma-separated float32 numbers (query 6: first a line of counts,
