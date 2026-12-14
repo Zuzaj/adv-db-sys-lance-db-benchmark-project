@@ -11,9 +11,11 @@ other queries are synthetic vectors that are not in `test.csv` or `train.csv`: a
 
 | File | Content |
 |---|---|
-| `vector.csv` | 1 synthetic vector |
-| `set.csv` | 5 synthetic vectors: the first 5 of 300 that have 10 to 100 neighbors inside the radius of queries 5, 6 and 8 (no empty sphere) |
-| `pair.csv` | 2 synthetic vectors |
+| `inputs/vector.csv` | 1 synthetic vector |
+| `inputs/set.csv` | 5 synthetic vectors: the first 5 of 300 that have 10 to 100 neighbors inside the radius of queries 5, 6 and 8 (no empty sphere) |
+| `inputs/pair.csv` | 2 synthetic vectors |
+
+The folder `queries/<dataset>/` has the same layout as `~/ADB/<dataset>/` (`test_plan.txt` and `inputs/`), so its contents can be copied there as they are: paths in the plan are relative to the plan's folder.
 
 **Conventions.** Distance is cosine distance `1 - cos(a, b)`, so every distance parameter is in [0, 2] and all comparisons
 are inclusive. IDs are 0-based row positions in `train.csv`. Only `train.csv` is loaded into the database.

@@ -104,7 +104,7 @@ search with a wrong metric does not reproduce the ground truth. **To add a datas
 - `src/lancedb_bench/client.py`, `cli.py`, `runner.py`, `measure.py`: the client, the CLI, the test cycle and the measurements.
 - `scripts/check_setup.py`: checks the loaded table against the dataset files (row count, dimension, no index, ground truth).
 - `scripts/test_goals.py`: end-to-end test on a tiny synthetic dataset (all queries against NumPy, error cases, `db test`).
-- `scripts/make_query_inputs.py`: generates `queries/<dataset>/` (`vector.csv`, `set.csv`, `pair.csv` and `test_plan.txt`).
+- `scripts/make_query_inputs.py`: generates `queries/<dataset>/` (`inputs/{vector,set,pair}.csv` and `test_plan.txt`, the layout of `~/ADB/<dataset>/`).
 
 `docs/how-it-works.md` walks through the code file by file.
 
@@ -179,7 +179,7 @@ podman compose up -d db
 
 # the agreed commands, from the client container
 podman compose run --rm benchmark db load cohere
-podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10
+podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
 podman compose run --rm benchmark db exec 1 data/cohere-small-100k/test.csv data/cohere-small-100k/ground_truth.csv
 podman compose run --rm benchmark db clean
 
@@ -199,7 +199,7 @@ Without containers (development), after `uv sync --extra db`:
 ```bash
 uv run uvicorn lancedb_bench.server:app --port 8000          # terminal 1
 uv run db load cohere                                        # terminal 2
-uv run db exec 2 queries/cohere-small-100k/vector.csv 10
+uv run db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
 uv run python scripts/test_goals.py                          # end-to-end test on synthetic data
 ```
 

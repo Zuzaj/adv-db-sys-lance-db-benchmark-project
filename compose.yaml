@@ -4,7 +4,7 @@ name: lancedb-bench
 #   podman compose build                                   # on the course server (old CPU): LANCEDB_FROM_SOURCE=1 podman compose build
 #   podman compose up -d db
 #   podman compose run --rm benchmark db load cohere
-#   podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10
+#   podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
 #   podman compose run --rm benchmark db test cohere
 #   podman compose run --rm benchmark db clean
 #   podman compose run --rm download                       # only where the datasets are not on disk yet (needs DATASET)
@@ -62,7 +62,7 @@ services:
     volumes:
       - ${DATA_HOST:-./data}:/data:ro                       # datasets, test plans and shared inputs
       - ${DATA_HOST:-./data}:/workspace/data:ro             # so paths like data/<dataset>/test.csv resolve
-      - ./queries:/workspace/queries:ro                     # our generated inputs: queries/<dataset>/vector.csv
+      - ./queries:/workspace/queries:ro                     # our generated inputs: queries/<dataset>/inputs/vector.csv
       - ./results:/results                                  # db test writes results/test_<dataset>_<time>.csv
     command: db help
 

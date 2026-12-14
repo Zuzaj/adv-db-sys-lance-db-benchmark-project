@@ -39,7 +39,7 @@ export DATA_HOST=~/ADB COMPOSE_PROJECT_NAME=lancedb07
 podman compose build
 podman compose up -d db
 podman compose run --rm benchmark db load cohere
-podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10
+podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
 podman compose run --rm benchmark db test cohere     # measured cycle -> results/test_<dataset>_<time>.csv
 podman compose run --rm benchmark db clean
 podman compose exec db python scripts/check_setup.py --dataset cohere

@@ -14,7 +14,7 @@ There is no ground truth for synthetic vectors, so the exact distances to every 
 unambiguous.
 
 Usage: uv run python scripts/make_query_inputs.py
-Output: queries/<dataset>/{vector,set,pair}.csv and test_plan.txt (for `db test <dataset> --plan queries/<dataset>/test_plan.txt`)
+Output: queries/<dataset>/inputs/{vector,set,pair}.csv and queries/<dataset>/test_plan.txt: the same layout as ~/ADB/<dataset>/, so both can be copied there (for `db test <dataset> --plan queries/<dataset>/test_plan.txt`)
 """
 import sys
 from pathlib import Path
@@ -91,9 +91,10 @@ def build(name: str) -> dict:
             and SET_MIN <= sum(x <= r_sphere for x in gt[q]) <= SET_MAX
             and min(abs(x - r_sphere) for x in gt[q]) > MIN_GAP][:5]
     assert len(FIVE) == 5, f"{name}: only {len(FIVE)} suitable set members among {SET_POOL} generated vectors"
-    write_vectors(out / "vector.csv", ONE, texts)
-    write_vectors(out / "set.csv", FIVE, texts)
-    write_vectors(out / "pair.csv", TWO, texts)
+    (out / "inputs").mkdir(exist_ok=True)
+    write_vectors(out / "inputs" / "vector.csv", ONE, texts)
+    write_vectors(out / "inputs" / "set.csv", FIVE, texts)
+    write_vectors(out / "inputs" / "pair.csv", TWO, texts)
 
     r_min, r_max = radius_after(gt[0], RANKS["donut_min"]), radius_after(gt[0], RANKS["donut_max"])
     r_set = r_sphere  # the same radius as query 5
@@ -112,19 +113,19 @@ def build(name: str) -> dict:
     # the test plan: one query per line, written as the parameters of `db exec` (paths relative to this folder or to data/<name>/)
     steps = [
         "1 test.csv ground_truth.csv",
-        f"2 vector.csv {K_KNN}",
-        f"3 set.csv {K_KNN}",
-        f"4 set.csv {K_TOTAL}",
-        f"5 vector.csv {r_sphere}",
-        f"6 set.csv {r_set}",
-        f"7 vector.csv {r_min} {r_max}",
-        f"8 set.csv {r_set}",
-        "9 pair.csv",
+        f"2 inputs/vector.csv {K_KNN}",
+        f"3 inputs/set.csv {K_KNN}",
+        f"4 inputs/set.csv {K_TOTAL}",
+        f"5 inputs/vector.csv {r_sphere}",
+        f"6 inputs/set.csv {r_set}",
+        f"7 inputs/vector.csv {r_min} {r_max}",
+        f"8 inputs/set.csv {r_set}",
+        "9 inputs/pair.csv",
         f"10 {ID_FROM} {ID_TO}",
-        f"11 {K_REVERSE_BY_DATASET.get(name, K_REVERSE)} vector.csv {M_REVERSE}",
-        f"12 set.csv {K_OUTLIER}",
+        f"11 {K_REVERSE_BY_DATASET.get(name, K_REVERSE)} inputs/vector.csv {M_REVERSE}",
+        f"12 inputs/set.csv {K_OUTLIER}",
     ]
-    header = f"# test plan for {name} (paths relative to this folder or to data/{name}/); run: db test {name} --plan queries/{name}/test_plan.txt"
+    header = "# test plan (paths relative to this file's folder, i.e. the dataset folder: copy this file and inputs/ to ~/ADB/<dataset>/); run: db test <dataset>"
     (out / "test_plan.txt").write_text("\n".join([header] + steps) + "\n")
     return {"name": name, "dim": dim, "expected": expected}
 

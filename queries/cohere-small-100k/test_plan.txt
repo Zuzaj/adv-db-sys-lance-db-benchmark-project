@@ -1,13 +1,13 @@
-# test plan for cohere-small-100k (paths relative to this folder or to data/cohere-small-100k/); run: db test cohere-small-100k --plan queries/cohere-small-100k/test_plan.txt
+# test plan (paths relative to this file's folder, i.e. the dataset folder: copy this file and inputs/ to ~/ADB/<dataset>/); run: db test <dataset>
 1 test.csv ground_truth.csv
-2 vector.csv 10
-3 set.csv 10
-4 set.csv 20
-5 vector.csv 0.235341
-6 set.csv 0.235341
-7 vector.csv 0.227959 0.237492
-8 set.csv 0.235341
-9 pair.csv
+2 inputs/vector.csv 10
+3 inputs/set.csv 10
+4 inputs/set.csv 20
+5 inputs/vector.csv 0.235341
+6 inputs/set.csv 0.235341
+7 inputs/vector.csv 0.227959 0.237492
+8 inputs/set.csv 0.235341
+9 inputs/pair.csv
 10 100 109
-11 2000 vector.csv 200
-12 set.csv 10
+11 2000 inputs/vector.csv 200
+12 inputs/set.csv 10

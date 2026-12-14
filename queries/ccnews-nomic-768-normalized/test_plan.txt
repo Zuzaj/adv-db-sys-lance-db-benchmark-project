@@ -1,13 +1,13 @@
-# test plan for ccnews-nomic-768-normalized (paths relative to this folder or to data/ccnews-nomic-768-normalized/); run: db test ccnews-nomic-768-normalized --plan queries/ccnews-nomic-768-normalized/test_plan.txt
+# test plan (paths relative to this file's folder, i.e. the dataset folder: copy this file and inputs/ to ~/ADB/<dataset>/); run: db test <dataset>
 1 test.csv ground_truth.csv
-2 vector.csv 10
-3 set.csv 10
-4 set.csv 20
-5 vector.csv 0.25719
-6 set.csv 0.25719
-7 vector.csv 0.245874 0.259394
-8 set.csv 0.25719
-9 pair.csv
+2 inputs/vector.csv 10
+3 inputs/set.csv 10
+4 inputs/set.csv 20
+5 inputs/vector.csv 0.25719
+6 inputs/set.csv 0.25719
+7 inputs/vector.csv 0.245874 0.259394
+8 inputs/set.csv 0.25719
+9 inputs/pair.csv
 10 100 109
-11 100 vector.csv 200
-12 set.csv 10
+11 100 inputs/vector.csv 200
+12 inputs/set.csv 10
