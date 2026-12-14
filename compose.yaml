@@ -1,7 +1,7 @@
 name: lancedb-bench
 
 # Podman only. Run from the repository root:
-#   podman compose build
+#   podman compose build                                   # on the course server (old CPU): LANCEDB_FROM_SOURCE=1 podman compose build
 #   podman compose up -d db
 #   podman compose run --rm benchmark db load cohere
 #   podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10
@@ -35,6 +35,7 @@ services:
       context: .
       args:
         ROLE: db
+        LANCEDB_FROM_SOURCE: ${LANCEDB_FROM_SOURCE:-0}   # 1 on a CPU without AVX2 (the course server): builds LanceDB from source
     command: uvicorn lancedb_bench.server:app --host 0.0.0.0 --port 8000 --workers 1
     ports:
       - "127.0.0.1:8000:8000"

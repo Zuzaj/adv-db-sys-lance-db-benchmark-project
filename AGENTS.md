@@ -64,6 +64,7 @@ Environment overrides: `DATA_DIR` (`./data`), `DB_URI` (`./db`), `RESULTS_DIR` (
 - **`distance_range` only with `bypass_vector_index()`**: with an IVF_PQ index in 0.40.0 it returns far too few rows (1 instead of 43 on glove-200). Range queries (5-8, 11) use the flat scan (exact, about 0.13 s per member on glove-200). It is half-open `[lower, upper)`: nudge `upper` by `+1e-6` and post-filter for inclusive bounds. Always pass `.limit(...)` explicitly (defaults to `10` if omitted).
 - **No index, no index seed**: searches are deterministic; `RANDOM_SEED` only fixes sampling/spot-checks.
 - **Vector dtype**: Always store `fixed_size_list<float32>[dim]`. LanceDB cannot index `uint8` vectors with L2.
+- **CPU without AVX2**: the PyPI wheels of `lancedb` are compiled with `target-cpu=haswell` (AVX2/FMA/F16C) and die with SIGILL on older CPUs (the course server). `LANCEDB_FROM_SOURCE=1 podman compose build` builds LanceDB from source with `RUSTFLAGS="-C target-cpu=x86-64-v2"` (see the [Dockerfile](Dockerfile)); the default is the PyPI wheel.
 - **Explicit exact search**: always call `.bypass_vector_index()` so a stray index can never make a query approximate (`check_setup.py` fails if the table has an index).
 - **Select `_distance` explicitly**: Call `.select(["id", "_distance"])` on vector searches — LanceDB appends `_distance` anyway and logs a warning per query if omitted.
 - **Metric conventions**: Cosine `_distance` is `1 - cosine_similarity` (matches ground truth to `~1e-7`). L2 `_distance` in LanceDB is squared L2.
