@@ -71,7 +71,7 @@ def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput
     return {
         "timestamp": ts, "dataset": ds.name, "step": step, "query": query, "params": params,
         "time_ms": round(m["time_ms"], 3), "cpu_ms": m["cpu_ms"], "cores": round(m["cores"], 2), "ram_peak_mb": m["ram_peak_mb"],
-        "throughput": "" if throughput is None else round(throughput, 1), "status": status, "result": result,
+        "throughput": "" if throughput is None else round(throughput, 1 if throughput >= 1 else 4), "status": status, "result": result,
     }
 
 

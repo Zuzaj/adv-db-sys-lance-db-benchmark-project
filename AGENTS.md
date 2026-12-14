@@ -26,7 +26,7 @@ Dockerfile, compose.yaml  Podman setup (no resource limits: the server has 64 GB
 pyproject.toml            Pinned deps (base = client; extra `db` = LanceDB + FastAPI)
 src/lancedb_bench/        config, spec, data, goals, server, measure, client, cli, runner, metrics
 scripts/                  load.py, ddl.py, ingest.py, check_setup.py, download.py, make_query_inputs.py, test_goals.py, clean.sh
-queries/<dataset>/        Generated inputs, commands.md, test_plan.txt, expected.json
+queries/<dataset>/        Generated inputs (vector.csv, set.csv, pair.csv) and test_plan.txt
 results/                  db test output (results/test_<dataset>_<time>.csv); commit only small summaries
 data/, db/                Not committed (datasets, LanceDB directory)
 ```

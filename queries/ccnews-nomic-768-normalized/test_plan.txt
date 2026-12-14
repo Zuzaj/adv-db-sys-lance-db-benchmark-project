@@ -3,10 +3,10 @@
 2 vector.csv 10
 3 set.csv 10
 4 set.csv 20
-5 vector.csv 0.22117
-6 set.csv 0.129391
-7 vector.csv 0.210198 0.222884
-8 set.csv 0.129391
+5 vector.csv 0.25719
+6 set.csv 0.25719
+7 vector.csv 0.245874 0.259394
+8 set.csv 0.25719
 9 pair.csv
 10 100 109
 11 100 vector.csv 200

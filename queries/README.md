@@ -1,22 +1,24 @@
 # Shared query inputs and commands
 
-One command per query and dataset, so every team runs the same thing. Commands are in `<dataset>/commands.md`, the test plan for `db test` in `<dataset>/test_plan.txt`
+One test plan per dataset, `<dataset>/test_plan.txt`, with one query per line written as the parameters of `db exec`
 (`db test cohere --plan queries/cohere-small-100k/test_plan.txt`). The official shared inputs and plans are on the benchmark server
 (`~/ADB/<dataset>/inputs/{vector,pair,set}.csv`, `~/ADB/<dataset>/test_plan.txt`): use those for results that are compared across teams.
-Regenerate everything with `uv run python scripts/make_query_inputs.py` (needs `data/<dataset>/test.csv` and `ground_truth.csv`).
+Regenerate everything with `uv run python scripts/make_query_inputs.py` (needs `data/<dataset>/test.csv` and `train.csv`; takes a few minutes).
 
-**Input files** (copied as text from `test.csv`; one vector per line, comma-separated, no brackets):
+**Input files** (one vector per line, comma-separated, no brackets). Query 1 uses `test.csv` and `ground_truth.csv`; the inputs of the
+other queries are synthetic vectors that are not in `test.csv` or `train.csv`: a test row plus seeded random noise, renormalized
+(cosine distance about 0.04 from its source row), so queries return a reasonable number of vectors on every dataset:
 
 | File | Content |
 |---|---|
-| `vector.csv` | test row 0 (1 vector) |
-| `set.csv` | test rows 1 to 5 (5 vectors) |
-| `pair.csv` | test rows 6 and 7 (2 vectors) |
+| `vector.csv` | 1 synthetic vector |
+| `set.csv` | 5 synthetic vectors: the first 5 of 300 that have 10 to 100 neighbors inside the radius of queries 5, 6 and 8 (no empty sphere) |
+| `pair.csv` | 2 synthetic vectors |
 
 **Conventions.** Distance is cosine distance `1 - cos(a, b)`, so every distance parameter is in [0, 2] and all comparisons
 are inclusive. IDs are 0-based row positions in `train.csv`. Only `train.csv` is loaded into the database.
-Radii are midpoints between two neighbor distances of `ground_truth.csv`, so expected counts are unambiguous
-(they are listed in `commands.md`).
+Radii are midpoints between two neighbor distances (computed exactly from `train.csv`), so expected counts are unambiguous
+(the generator prints them).
 
 | # | Command | Parameters | Computes |
 |---|---|---|---|

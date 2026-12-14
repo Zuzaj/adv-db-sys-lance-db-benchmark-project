@@ -104,7 +104,7 @@ search with a wrong metric does not reproduce the ground truth. **To add a datas
 - `src/lancedb_bench/client.py`, `cli.py`, `runner.py`, `measure.py`: the client, the CLI, the test cycle and the measurements.
 - `scripts/check_setup.py`: checks the loaded table against the dataset files (row count, dimension, no index, ground truth).
 - `scripts/test_goals.py`: end-to-end test on a tiny synthetic dataset (all queries against NumPy, error cases, `db test`).
-- `scripts/make_query_inputs.py`: generates `queries/<dataset>/` (inputs, `commands.md`, `test_plan.txt`, expected values).
+- `scripts/make_query_inputs.py`: generates `queries/<dataset>/` (`vector.csv`, `set.csv`, `pair.csv` and `test_plan.txt`).
 
 `docs/how-it-works.md` walks through the code file by file.
 
