@@ -11,8 +11,9 @@ The database runs in its own container behind a stateless HTTP wrapper and a sep
 goals, as agreed in class for all databases, embedded ones included. The commands, goals, parameters and result files follow
 the class document "Common Baseline for the Vector Database Project". Adding a dataset needs one line of configuration (section 4).
 
-> Status: updated to the Common Baseline PDF (active goals 1–7, 10–11, 13–14, 17; client-side + DB-side latency; two-part DDL).
-> The measurements in section 8 are from earlier runs (archived in `results/legacy/`) before the schema and goal-numbering migration; fresh runs on the new schema are pending.
+> Status: the goals now follow the agreed common query list (queries 1–12, vector files as input, vectors as output, as implemented
+> by the other groups; see section 6 and `queries/`). Section 8 still shows measurements of the earlier id-based goals
+> (`db 2 <id> <k>` etc., archived in `results/legacy/`); fresh runs with the new goals are pending.
 
 ## 1. Choice of technology
 
@@ -85,9 +86,10 @@ or a larger `refine_factor` reduce the loss (section 8).
   behind a stateless FastAPI wrapper (`server.py`) exposing `/goal/{n}` and `POST /search`. `docker compose run --rm populate`
   (the same image, run once) runs the two-part DDL, loads `train.csv`, builds indexes, and appends to `/results/build.csv`.
 - The **benchmark (client) container** runs the `db <goal> <params...>` CLI and `scripts/bench.py` with **no database engine**
-  (`lancedb` is not installed). It mounts `/data:ro` and `/results` so Goal 1 reads `test.csv` and `ground_truth.csv`,
-  sends each query individually to `POST /search` (measuring both end-to-end client latency and DB-internal latency),
-  computes `recall@k`, and appends to `/results/search.csv`.
+  (`lancedb` is not installed). It mounts `/data:ro`, `/queries:ro` (input vector files) and `/results`. Goal 1 reads `test.csv` and
+  `ground_truth.csv`, searches every test vector through `POST /search` and reports recall@k against the ground truth; goals 2–12 read
+  their input vector files and send the vectors to `POST /goal/{n}`. `scripts/bench.py` runs the latency benchmark (one `POST /search`
+  per query, client end-to-end and DB-internal latency, `recall@k`, appended to `/results/search.csv`).
 - The **download service** (`docker compose run --rm download`) reuses the client image with `/data` mounted read-write to
   fetch datasets from Hugging Face and print file sizes and SHA-256 checksums.
 - Both images are built from one `Dockerfile` (`ROLE=db` or `ROLE=client`). `docker-compose.yml` defaults to the baseline
@@ -102,12 +104,12 @@ or a larger `refine_factor` reduce the loss (section 8).
 | `scripts/ingest.py` | db side: call `ddl.create_schema`, stream `train.csv` in 50,000-row batches, spot-check 10 seeded random IDs |
 | `scripts/build_index.py` | db side: call `ddl.create_indexes` (IVF_PQ + BTree + `optimize()`), return `(index_s, index_type, index_mb)` |
 | `scripts/check_setup.py` | db side: verify files, manifest, indexes, exact search (`--all-queries` for whole test set), and active goals |
-| `scripts/bench.py` | client side: runs Goal 1 (`db 1 1000 <k>`) for k = 10 and 100 across the 5 baseline datasets |
-| `src/lancedb_bench/goals.py` | db side: active DB-side goals (`2–7`, `10–11`, `13–14`, `17`) and range/KNN search helpers |
+| `scripts/bench.py` | client side: latency/recall benchmark (`Client.run_benchmark`, first 1000 test queries, k = 10 and 100) across the 5 baseline datasets, appends to `search.csv` |
+| `src/lancedb_bench/goals.py` | db side: DB-side goals `2–12` (agreed common query list) and range/KNN search helpers |
 | `src/lancedb_bench/legacy_goals.py` | Unused legacy goals from earlier draft (modulo filter and K-means clustering) |
 | `src/lancedb_bench/server.py` | db side: stateless FastAPI wrapper (`/goal/{n}`, `/search`, `/datasets`, `/info`, `/health`, `/reload`) |
-| `src/lancedb_bench/spec.py` | Active goals (`1–7`, `10–11`, `13–14`, `17`) and unavailable/TBD goals (`8–9`, `12`, `15–16`), shared by CLI & server |
-| `src/lancedb_bench/client.py` | client side: HTTP client + Goal 1 per-query benchmark runner (`run_benchmark`) |
+| `src/lancedb_bench/spec.py` | Active goals `1–12`, their parameter types (input vector files, k lists, radii), shared by CLI, client & server |
+| `src/lancedb_bench/client.py` | client side: HTTP client, Goal 1 ground truth check, per-query benchmark runner (`run_benchmark`) |
 | `src/lancedb_bench/cli.py` | The `db` command (client side), exit codes 0, 1, 2 |
 | `src/lancedb_bench/results.py` | The two 14-column result files, `build.csv` and `search.csv` |
 | `src/lancedb_bench/config.py` | Paths, `BASELINE_DATASETS` / `EXTRA_DATASETS`, index defaults, `LOAD_BATCH_ROWS=50000`, `RANDOM_SEED=42` |
@@ -116,6 +118,45 @@ or a larger `refine_factor` reduce the loss (section 8).
 | `results/` | `build.csv` and `search.csv` (new schema); earlier-schema runs archived in `results/legacy/` |
 
 A detailed walk-through of how the code works is in [`docs/how-it-works.md`](docs/how-it-works.md).
+
+### Indexing policy and why we run without an index
+
+All teams agreed on one decision rule (course forum, 9 December 2026):
+
+1. If the technology can run queries without an index, **run all queries without creating one**.
+2. If it needs an index, check whether it supports an **exact** index and use that for all queries.
+3. Only if it supports **approximate** indexes alone, use one, tuned so that **recall@100 of the first query**, checked
+   against the ground truth, is **>= 0.95**.
+
+**Why this rule, and why skipping an approximate index is the right call.**
+
+- *No approximate index fits everyone.* HNSW, IVF-PQ, IVF-Flat, DiskANN and SAI are different algorithms with different
+  parameters (`nprobes`, `ef`, `M`, partitions, sub-vectors, refine factor and so on). Each team would tune them differently
+  and with different effort, and each implementation behaves differently even under the same name.
+- *Speed is only comparable at the same accuracy.* A system that returns 0.97 recall in 3 ms and one that returns 0.99 recall
+  in 5 ms cannot be ranked. Without an index every system returns the exact answer, so recall is 1.0 for all of them and the
+  latencies are a like-for-like comparison. Without this, we would be comparing apples with oranges.
+- *Ground truth stays reliable.* Exact results can be checked directly against `ground_truth.csv`; with approximate indexes
+  the check is only statistical.
+
+**How this applies to the teams.** This is our reading of the technology list and of each system's documentation. Each
+team has to confirm its own case and say so in its report.
+
+| Case | Rule applied | Teams (technology) |
+|---|---|---|
+| Queries can run without an index | No index | LanceDB (us), DuckDB, pgvector, MongoDB, ClickHouse, Elasticsearch, OpenSearch, MariaDB, Neo4j, SurrealDB, YDB, Qdrant (`exact` search) |
+| Index required, exact index available | Exact index, 100% recall, so still comparable | Milvus (`FLAT`), FAISS (`IndexFlat`), Weaviate (`flat`) |
+| Index required, only approximate available | Any approximate index, tuned to recall@100 >= 0.95 on the first query | Chroma, Pinecone, Cassandra (SAI), possibly Typesense |
+
+**LanceDB.** LanceDB runs without an index (a flat scan, exact, `bypass_vector_index()`), so rule 1 applies and we run all
+queries that way. LanceDB has no exact index (its IVF indexes are approximate unless every partition is probed), so
+rule 2 would not have helped us anyway. The cost is speed: about 109 ms per query on glove-200 instead of 1 to 12 ms with
+IVF_PQ. We accept it, because the aim is a comparison at identical accuracy. The IVF_PQ results in section 8 are an
+extra, clearly labelled experiment, not the official run, and each reports its recall. They show what an approximate index would give. If a
+variant with an index is ever reported as official, it must reach recall@100 >= 0.95 on the first query.
+
+Optional extra check for approximate-only teams: compare the loaded table with the source CSV (row count, sample of rows)
+to confirm the full dataset was loaded.
 
 ## 3. Prerequisites
 
@@ -199,9 +240,8 @@ reach recall@10 of 0.95 have tuned values in `config.INDEX_PARAMS` (section 8.2)
 the goals reject a k that is too large for the dataset (exit code 2).
 
 Limits: LanceDB's L2 `_distance` is the squared distance, so if you add an L2 dataset, compare against the ground
-truth with `check_setup.py` (it prints the difference between the two distance conventions). DB-side goals (`2–7`, `10–11`,
-`13–14`, `17`) use fixed `nprobes=20` and `refine_factor=5` (override with `NPROBES` and `REFINE_FACTOR` in the db container);
-Goal 1 sweeps `nprobes` over 5, 10, 20, 50, 100 and 200 (`NPROBES_SETTINGS`) with `refine_factor=5`.
+truth with `check_setup.py` (it prints the difference between the two distance conventions). DB-side goals (`1–4`, `9`, `11`, `12`) use fixed `nprobes=20` and `refine_factor=5` (override with `NPROBES` and `REFINE_FACTOR`);
+the range goals (`5–8`) are exact flat scans. `scripts/bench.py` sweeps `nprobes` over 5, 10, 20, 50, 100 and 200 (`NPROBES_SETTINGS`) with `refine_factor=5`.
 
 ## 5. Design and implementation process
 
@@ -233,17 +273,41 @@ The DDL lives in one file ([`scripts/ddl.py`](scripts/ddl.py)) with two marked p
    `peak_mem_mb` in `results/build.csv`, and checks that the index reaches `recall@10 >= 0.95` on 200 test queries.
 5. **Setup check.** `scripts/check_setup.py` verifies files, manifest, indexes, exact search (`--all-queries` for whole test set),
    approximate search, and active DB-side goals.
-6. **Goals and benchmark.** Active goals (`1–7`, `10–11`, `13–14`, `17`) follow the Common Baseline PDF. Goal 1 runs from the
-   client container, sending one `POST /search` per query to measure both client end-to-end latency (`p50_ms`..`p99_ms`) and
+6. **Goals and benchmark.** The first version implemented goals `1–7`, `10–11`, `13–14`, `17` with stored ids as input. The courses's
+   final list is queries 1–12 with input vectors read from files and vectors as output, so the goals were rewritten to match the
+   other groups' definitions (we compared with group 02's pgvector implementation). The latency benchmark became
+   `scripts/bench.py`: one `POST /search` per query measures client end-to-end latency (`p50_ms`..`p99_ms`) and
    DB-internal search latency (`db_p50_ms`..`db_p99_ms`), writing all 14 columns to `results/search.csv`. Legacy clustering
    and modulo-filter code from the earlier draft is retained unused in `src/lancedb_bench/legacy_goals.py`.
 
 ## 6. Goals and how they are addressed
 
-The goals and their parameters follow the Common Baseline PDF (section 8). The `db` command runs on the client side
-(dataset from `DATASET`, default `glove-200-angular`). A goal prints one result per line to stdout (`id distance`, nearest
-first, unless stated otherwise), notes go to stderr. Exit code: `0` success, `2` invalid parameters (or dropped/TBD goals),
-`1` any other failure. Neighbor goals exclude the query vector(s) themselves. The vector search inside the db container is:
+### The `db` command
+
+| command | what it does |
+|---|---|
+| `db load <dataset>` | creates the single table `vectors` (same name for every dataset) and fills it with the dataset's `train.csv`: runs `scripts/populate.py` in the db container (DDL schema, 50,000-row batches, IVF_PQ + BTree index). Replaces any other loaded dataset; `--reset` reloads the same one. Short names: `cohere`, `nytimes`, `ccnews`, `glove` (full folder names also work) |
+| `db exec <query> <params...>` | runs the query on the data currently in the database (no dataset name) and prints the output |
+| `db clean` | empties the table and drops it |
+| `db test <dataset...\|all> [--plan FILE] [--keep]` | measured cycle: `load` -> every query of the dataset's `test_plan.txt` once (outputs not printed) -> `clean`; prints a summary table and writes `results/test_<dataset>_<time>.csv` |
+
+The test plan (`<dataset folder>/test_plan.txt`, shared by all teams) has one query per line written exactly as the parameters of
+`db exec` (paths relative to the dataset folder, `#` starts a comment). Measures per step: **time** [ms] on the client clock around
+the query only (input files are read before the timer starts); **CPU time** [ms] of the db container summed over all cores
+(cgroup `cpu.stat`, the counter `docker stats` shows; outside a container, the CPU time of the server process tree); **cores**
+= CPU time / time; **RAM peak** [MB] of the db container (cgroup `memory.current` sampled every 50 ms during the step: private memory plus the
+cache holding data); **throughput** [1/s] = query vectors handled per second (Q1: all test vectors, a file with n vectors: n,
+otherwise 1; load: rows per second). Results columns: `timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status`.
+The measures are a first version and may change after the next class meeting.
+
+The goals follow the agreed common query list (queries 1–12), the same list and definitions the other groups implement. The
+`db` command runs on the client side (dataset from `DATASET`, default `glove-200-angular`). **Input vectors** are text files, one
+vector per line, comma-separated numbers (brackets, quotes, spaces and a trailing comma are tolerated; zero vectors are rejected).
+**Output vectors** are the stored vectors, one per line, comma-separated float32 numbers, ordered by `(distance, id)`; notes
+go to stderr. Distances are cosine distances (0..2), radii are inclusive, and the database is searched as is: a stored input vector
+is its own nearest neighbor (nothing is excluded). Exit code: `0` success, `2` invalid parameters (or a removed goal), `1` any
+other failure. Ready-made inputs and commands for every dataset are in `queries/` (generated by `scripts/make_query_inputs.py`).
+The vector search inside the db container is:
 
 ```python
 table.search(vec).distance_type(metric).nprobes(20).refine_factor(5).limit(k).select(["id", "_distance"])
@@ -251,20 +315,20 @@ table.search(vec).distance_type(metric).nprobes(20).refine_factor(5).limit(k).se
 
 | Goal | Command | Logic |
 |---|---|---|
-| 1 | `db 1 <n_queries> <k>` | Client-driven benchmark: reads `test.csv` & `ground_truth.csv` from `/data`, sweeps `NPROBES_SETTINGS` (5..200), runs 200 warm-up queries + 3 passes over the first `n` test queries one at a time via `POST /search`, records client end-to-end (`p50_ms..p99_ms`) and DB-internal (`db_p50_ms..db_p99_ms`) latency + `recall@k` to `/results/search.csv`. |
-| 2 | `db 2 <id> <k>` | Looks up vector by id (BTree), searches `k + 1` neighbors with the dataset's metric, drops the vector itself. |
-| 3 | `db 3 <ids> <k>` | For each member in comma-separated `<ids>`, searches `k + len(ids)` neighbors excluding all members; prints `member_id id distance`. |
-| 4 | `db 4 <ids> <k>` | Set kNN: finds `k` smallest distances across all members of `<ids>`, deduplicated at minimum distance, members excluded. |
-| 5 | `db 5 <id> <radius>` | Range search: searches up to 100 nearest neighbors (excluding self) and keeps `distance <= radius`; count goes to stderr. |
-| 6 | `db 6 <ids> <radius>` | Union-of-spheres count: exact flat scan per member (`bypass_vector_index()` + `distance_range`, because the index is approximate and `distance_range` returned wrong counts with it), counts distinct non-member IDs within `radius` (inclusive). |
-| 7 | `db 7 <id_a> <id_b> <k>` | Midpoint kNN: normalizes `id_a` and `id_b` to unit length, adds and re-normalizes, searches `k + 2` neighbors excluding both. |
-| 10 | `db 10 <id> <r_min> <r_max>` | Donut range search: exact flat scan (`bypass_vector_index()` + `distance_range(r_min, r_max)`) with an inclusive Python post-filter, self excluded, max 100. |
-| 11 | `db 11 <ids> <radius>` | Batch analytics on DB server: pools distances of all non-self neighbors within `radius` for each member, prints `count mean median stddev variance` (population stddev/variance). |
-| 13 | `db 13 <id>` | Select: fetches stored vector by id and prints it as one space-separated line of numbers. |
-| 14 | `db 14 <id_from> <id_to>` | Range count: `table.count_rows(filter="id >= id_from AND id <= id_to")` (inclusive). |
-| 17 | `db 17 <id_a> <id_b>` | Fetches both stored vectors and prints their cosine distance (`1 - cosine_similarity`, float64). |
+| 1 | `db exec 1 <test.csv> <ground_truth.csv>` | Ground truth check: for every test vector a kNN search with k = neighbors per query in `ground_truth.csv` (via `POST /search`), compared with the ground truth. Prints `passed (...)`/`FAILED (...)` with exact-match queries, recall@k, ties (same distance as the k-th neighbor, ±1e-5), max distance error and undefined queries (empty ground-truth distances); exit code 1 on failure. With the approximate IVF_PQ index it passes at recall@k >= 0.95. |
+| 2 | `db exec 2 <vector_file> <k>` | kNN of one vector. |
+| 3 | `db exec 3 <vectors_file> <k_list>` | kNN of each input vector in input order; `k_list` is one k per vector (`2,3`) or a single k for all. |
+| 4 | `db exec 4 <vectors_file> <k>` | kNN of the set in total: distance to the set = distance to its nearest member; per-member top k, merged, best k kept (exact). |
+| 5 | `db exec 5 <vector_file> <distance>` | Sphere: all vectors with distance <= `distance`. Exact flat scan (`bypass_vector_index()` + `distance_range`, because the index is approximate and `distance_range` returned wrong counts with it), inclusive via nudged upper bound + post-filter. |
+| 6 | `db exec 6 <vectors_file> <distance>` | Sphere per input vector: first line the comma-separated counts, then the vectors of each sphere in input order. |
+| 7 | `db exec 7 <vector_file> <r_min> <r_max>` | Donut: `r_min <= distance <= r_max` (exact flat scan); `r_min = 0` gives goal 5; `r_min > r_max` is an error. |
+| 8 | `db exec 8 <vectors_file> <distance>` | Batch analytics: per input vector one line `mean,median,stdev,variance` of the distances inside its sphere (population stdev/variance, `,,,` when empty). |
+| 9 | `db exec 9 <vectors_file>` | Nearest neighbor of the midpoint `A/\|A\| + B/\|B\|` of exactly two vectors; opposite directions are an error. |
+| 10 | `db exec 10 <begin> <end>` | The stored vectors with `begin <= id <= end` (BTree filter), ascending id. |
+| 11 | `db exec 11 <k> <vector_file> <m>` | Reverse kNN: candidates are the m nearest vectors of V; x is a result when fewer than k other vectors are strictly closer to x than V (a tie with the k-th counts as in). A larger m finds more. |
+| 12 | `db exec 12 <vectors_file> <k>` | Outlier: the input vector with the largest distance to its k-th nearest neighbor (the vector itself counts as the 1st if stored; ties: first in file). |
 
-*Unavailable goals (exit code 2)*: Goals `8` (clustering) and `9` (HNSW 0.95) were dropped in class; Goal `12` (Monte Carlo) and Goals `15`/`16` (insert/delete) are left TBD for now.
+*Removed goals (exit code 2)*: the earlier goals `13` (select), `14` (range count) and `17` (cosine distance) are not in the agreed list; goals `15`/`16` (insert/delete) are not implemented.
 
 Result files (14 columns each, matching baseline section 7):
 - `build.csv`: `group, system, version, dataset, ingest_s, index_s, index_type, db_mb, index_mb, peak_mem_mb, cpu, cores, ram_gb, date`
@@ -521,13 +585,21 @@ add `-f docker-compose.yml -f docker-compose.local.yml`. Delete `./db` first if 
 docker compose build
 docker compose up -d db
 DATASET=cohere-small-100k docker compose run --rm populate                  # DDL + load + index -> results/build.csv
-DATASET=cohere-small-100k docker compose run --rm benchmark db 2 42 10      # goal 2: neighbors of vector 42
-DATASET=cohere-small-100k docker compose run --rm benchmark                 # goal 1 for k = 10 and 100 -> results/search.csv
+DATASET=cohere-small-100k docker compose run --rm benchmark db load cohere   # or: populate (also runs the recall check)
+docker compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10   # query 2: kNN of one vector
+DATASET=cohere-small-100k docker compose run --rm benchmark                 # latency/recall benchmark for k = 10 and 100 -> results/search.csv
 ```
 
-Other active goals: `db 1 <n_queries> <k>`, `db 3 <ids> <k>`, `db 4 <ids> <k>`, `db 5 <id> <radius>`, `db 6 <ids> <radius>`,
-`db 7 <id_a> <id_b> <k>`, `db 10 <id> <r_min> <r_max>`, `db 11 <ids> <radius>`, `db 13 <id>`, `db 14 <id_from> <id_to>`,
-`db 17 <id_a> <id_b>`. `docker compose run --rm benchmark db` prints the full list.
+The agreed CLI (every team implements the same four commands):
+
+```bash
+docker compose run --rm benchmark db load cohere                 # table `vectors` <- train.csv (short names: cohere, nytimes, ccnews, glove)
+docker compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10   # query 2 on the loaded data, output to stdout
+docker compose run --rm benchmark db clean                       # drop the table
+docker compose run --rm benchmark db test cohere                 # load -> test plan (data/<dataset>/test_plan.txt) -> clean, measured
+```
+
+Ready-made commands and a local test plan for every dataset are in `queries/<dataset>/commands.md` and `test_plan.txt`. `docker compose run --rm benchmark db` prints the full list.
 
 To populate and check all five baseline datasets:
 

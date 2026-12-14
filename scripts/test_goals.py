@@ -4,7 +4,8 @@ Creates a tiny synthetic dataset (512 float32 vectors x 16 dims, 20 test queries
 isolated temporary directory so ./data, ./db, and ./results are never touched. Runs:
   1. scripts/populate.py (DDL schema -> 50k-batch ingest -> IVF_PQ + BTree -> build.csv)
   2. scripts/check_setup.py --all-queries
-  3. Live uvicorn server + `python -m lancedb_bench.cli` for Goals 1-7, 10-11, 13-14, 17 and exit-code-2 error cases
+  3. Live uvicorn server + `python -m lancedb_bench.cli` for Goals 1-12 (vector files as input, checked against NumPy) and exit-code-2 error cases,
+     plus scripts/bench.py (latency/recall benchmark -> search.csv)
 
 Usage:
   uv run python scripts/test_goals.py
@@ -104,7 +105,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="lancedb_e2e_") as tmp:
         root = Path(tmp)
         data_dir, db_dir, results_dir = root / "data", root / "db", root / "results"
-        train, _ = write_synthetic_dataset(data_dir)
+        train, test = write_synthetic_dataset(data_dir)
 
         port = free_port()
         server_url = f"http://127.0.0.1:{port}"
@@ -120,7 +121,7 @@ def main() -> None:
             "REFINE_FACTOR": "5",
         }
 
-        print("[1/4] Testing populate.py (DDL schema + ingest + index + build.csv)...")
+        print("[1/5] Testing populate.py (DDL schema + ingest + index + build.csv)...")
         run_cmd([sys.executable, "scripts/populate.py", "--dataset", DATASET, "--partitions", "4", "--sub-vectors", "4"], env)
         with open(results_dir / "build.csv", newline="") as fh:
             reader = csv.DictReader(fh)
@@ -133,11 +134,11 @@ def main() -> None:
             assert float(r["db_mb"]) > 0 and float(r["index_mb"]) > 0 and float(r["peak_mem_mb"]) > 0
         print("  PASS: populate.py and 14-column build.csv")
 
-        print("[2/4] Testing check_setup.py --all-queries...")
+        print("[2/5] Testing check_setup.py --all-queries...")
         run_cmd([sys.executable, "scripts/check_setup.py", "--dataset", DATASET, "--all-queries"], env)
         print("  PASS: check_setup.py --all-queries")
 
-        print(f"[3/4] Starting uvicorn on {server_url} and testing all active CLI goals...")
+        print(f"[3/5] Starting uvicorn on {server_url} and testing all active CLI goals...")
         server_log = root / "server.log"
         log_fh = open(server_log, "w", encoding="utf-8")
         server_proc = subprocess.Popen(
@@ -154,112 +155,180 @@ def main() -> None:
             wait_for_health(server_url)
             cli = [sys.executable, "-m", "lancedb_bench.cli"]
 
-            # Goal 1: client-timed benchmark
-            out1 = run_cmd(cli + ["1", "20", "10"], env)
-            assert len(out1.stdout.strip().splitlines()) == 3
+            # Inputs: test vectors as comma-separated text files (the shared query-input format)
+            def write_inputs(name: str, rows: np.ndarray) -> str:
+                path = root / name
+                path.write_text("\n".join(",".join(f"{float(x):.7g}" for x in r) for r in rows) + "\n")
+                return str(path)
+
+            f1, f5, f2 = write_inputs("vector_1.csv", test[:1]), write_inputs("vectors_5.csv", test[1:6]), write_inputs("vectors_2.csv", test[6:8])
+            train_u = train / np.linalg.norm(train, axis=1, keepdims=True)
+
+            def exact(vecs: np.ndarray) -> np.ndarray:  # cosine distances (len(vecs), N_TRAIN), float64 brute force
+                u = vecs / np.linalg.norm(vecs, axis=1, keepdims=True)
+                return 1.0 - u @ train_u.T
+
+            def out_vectors(args: list[str]) -> np.ndarray:
+                lines = run_cmd(cli + ["exec"] + args, env).stdout.strip().splitlines()
+                return np.array([[float(x) for x in line.split(",")] for line in lines]).reshape(len(lines), DIM)
+
+            def as_ids(vecs: np.ndarray) -> list[int]:  # map output vectors back to train ids (they are stored float32)
+                return [int(np.argmin(np.abs(train - v).max(axis=1))) for v in vecs]
+
+            def radius_after(dists: np.ndarray, n: int) -> float:  # midpoint of the gap after the n-th neighbor
+                sd = np.sort(dists)
+                return float((sd[n - 1] + sd[n]) / 2)
+
+            # Per-setting latency benchmark (scripts/bench.py -> search.csv)
+            out_b = run_cmd([sys.executable, "scripts/bench.py", "--n-queries", "20", "-k", "10"], env)
             with open(results_dir / "search.csv", newline="") as fh:
                 reader = csv.DictReader(fh)
                 assert reader.fieldnames == SEARCH_COLUMNS, f"bad search.csv header: {reader.fieldnames}"
                 srows = list(reader)
-                assert len(srows) == 3
+                assert len(srows) == 3, out_b.stdout
                 for sr in srows:
                     assert float(sr["recall"]) > 0
                     assert float(sr["p50_ms"]) >= float(sr["db_p50_ms"]) > 0
-            print("  PASS: Goal 1 (per-query client+DB timing & 14-column search.csv)")
+            print("  PASS: scripts/bench.py (per-query client+DB timing & 14-column search.csv)")
 
-            # Goal 2: stored-vector kNN
-            lines2 = run_cmd(cli + ["2", "0", "5"], env).stdout.strip().splitlines()
-            assert len(lines2) == 5
-            ids2 = [int(x.split()[0]) for x in lines2]
-            dists2 = [float(x.split()[1]) for x in lines2]
-            assert 0 not in ids2 and dists2 == sorted(dists2)
+            # Goal 1: ground truth check
+            out1 = run_cmd(cli + ["exec", "1", str(data_dir / DATASET / "test.csv"), str(data_dir / DATASET / "ground_truth.csv")], env)
+            assert out1.stdout.startswith("passed ("), out1.stdout
+            print(f"  PASS: Goal 1 ({out1.stdout.strip()})")
+
+            # Goal 2: kNN of one vector
+            d0 = exact(test[:1])[0]
+            got2 = as_ids(out_vectors(["2", f1, "5"]))
+            assert len(got2) == 5 and len(set(got2) & set(np.argsort(d0)[:5].tolist())) >= 4, got2
             print("  PASS: Goal 2")
 
-            # Goal 3: set per-member kNN
-            lines3 = run_cmd(cli + ["3", "0,10,20", "4"], env).stdout.strip().splitlines()
-            assert len(lines3) == 12
-            for line in lines3:
-                mid, nid, _ = line.split()
-                assert int(mid) in {0, 10, 20} and int(nid) not in {0, 10, 20}
+            # Goal 3: kNN per vector, with one k and with a list of k
+            assert len(out_vectors(["3", f5, "4"])) == 20
+            got3 = out_vectors(["3", f5, "1,2,3,4,5"])
+            assert len(got3) == 15
             print("  PASS: Goal 3")
 
-            # Goal 4: set top-k deduplicated
-            lines4 = run_cmd(cli + ["4", "0,10,20", "5"], env).stdout.strip().splitlines()
-            assert len(lines4) == 5
-            ids4 = [int(x.split()[0]) for x in lines4]
-            dists4 = [float(x.split()[1]) for x in lines4]
-            assert len(set(ids4)) == 5 and not (set(ids4) & {0, 10, 20}) and dists4 == sorted(dists4)
+            # Goal 4: k in total for the set (distance to the nearest member)
+            d5 = exact(test[1:6])
+            got4 = as_ids(out_vectors(["4", f5, "5"]))
+            expected4 = np.argsort(d5.min(axis=0))[:5].tolist()
+            assert len(got4) == 5 and len(set(got4) & set(expected4)) >= 4, (got4, expected4)
             print("  PASS: Goal 4")
 
-            # Goal 5: radius search
-            radius = dists2[-1]
-            lines5 = run_cmd(cli + ["5", "0", f"{radius:.6f}"], env).stdout.strip().splitlines()
-            assert len(lines5) >= 1
-            for line in lines5:
-                nid, d = int(line.split()[0]), float(line.split()[1])
-                assert nid != 0 and d <= radius + 1e-6
+            # Goal 5: sphere (exact flat scan)
+            radius = radius_after(d0, 20)
+            got5 = as_ids(out_vectors(["5", f1, f"{radius:.7f}"]))
+            assert got5 == np.argsort(d0, kind="stable")[:20].tolist(), got5
             print("  PASS: Goal 5")
 
-            # Goal 6: union count
-            c6 = int(run_cmd(cli + ["6", "0,10,20", f"{radius:.6f}"], env).stdout.strip())
-            assert c6 >= 0
-            print(f"  PASS: Goal 6 (union count={c6})")
+            # Goal 6: counts line, then the vectors of each sphere
+            lines6 = run_cmd(cli + ["exec", "6", f5, f"{radius:.7f}"], env).stdout.strip().splitlines()
+            counts6 = [int(c) for c in lines6[0].split(",")]
+            assert counts6 == [int((d5[i] <= radius).sum()) for i in range(5)] and len(lines6) == 1 + sum(counts6)
+            print(f"  PASS: Goal 6 (counts {counts6})")
 
-            # Goal 7: normalized midpoint kNN
-            lines7 = run_cmd(cli + ["7", "0", "10", "5"], env).stdout.strip().splitlines()
-            assert len(lines7) == 5
-            ids7 = [int(x.split()[0]) for x in lines7]
-            assert 0 not in ids7 and 10 not in ids7
+            # Goal 7: donut = sphere minus inner sphere; r_min = 0 gives Goal 5
+            r_in = radius_after(d0, 8)
+            got7 = as_ids(out_vectors(["7", f1, f"{r_in:.7f}", f"{radius:.7f}"]))
+            assert got7 == np.argsort(d0, kind="stable")[8:20].tolist(), got7
+            assert as_ids(out_vectors(["7", f1, "0", f"{radius:.7f}"])) == got5
             print("  PASS: Goal 7")
 
-            # Goal 10: donut range search
-            r_min = round(radius / 2, 6)
-            lines10 = run_cmd(cli + ["10", "0", f"{r_min:.6f}", f"{radius:.6f}"], env).stdout.strip().splitlines()
-            for line in lines10:
-                nid, d = int(line.split()[0]), float(line.split()[1])
-                assert nid != 0 and r_min - 1e-6 <= d <= radius + 1e-6
-            print(f"  PASS: Goal 10 ({len(lines10)} hits in [{r_min}, {radius}])")
+            # Goal 8: mean,median,stdev,variance of the distances within the sphere
+            lines8 = run_cmd(cli + ["exec", "8", f1, f"{radius:.7f}"], env).stdout.strip().splitlines()
+            sphere_d = np.sort(d0)[:20]
+            mean8, med8, std8, var8 = (float(x) for x in lines8[0].split(","))
+            assert abs(mean8 - sphere_d.mean()) < 1e-5 and abs(med8 - np.median(sphere_d)) < 1e-5
+            assert abs(std8 - sphere_d.std()) < 1e-5 and abs(var8 - sphere_d.var()) < 1e-5
+            assert run_cmd(cli + ["exec", "8", f1, "0"], env).stdout.strip() == ",,,"  # empty sphere
+            print("  PASS: Goal 8")
 
-            # Goal 11: batch analytics
-            parts11 = run_cmd(cli + ["11", "0,10,20", f"{radius:.6f}"], env).stdout.strip().split()
-            assert len(parts11) == 5
-            cnt11, mean11, med11, std11, var11 = int(parts11[0]), *(float(x) for x in parts11[1:])
-            assert cnt11 >= 0 and abs(var11 - std11 * std11) < 1e-4
-            print(f"  PASS: Goal 11 ({' '.join(parts11)})")
+            # Goal 9: nearest neighbor of the midpoint A/|A| + B/|B|
+            a, b = test[6].astype(np.float64), test[7].astype(np.float64)
+            mid = a / np.linalg.norm(a) + b / np.linalg.norm(b)
+            got9 = as_ids(out_vectors(["9", f2]))
+            assert got9 == [int(np.argmin(exact(mid[None, :])[0]))], got9
+            print("  PASS: Goal 9")
 
-            # Goal 13: select vector
-            vals13 = [float(x) for x in run_cmd(cli + ["13", "0"], env).stdout.strip().split()]
-            assert len(vals13) == DIM and np.allclose(vals13, train[0], atol=1e-5)
-            print("  PASS: Goal 13")
+            # Goal 10: vectors by id range (inclusive, ascending id)
+            got10 = out_vectors(["10", "10", "14"])
+            assert np.allclose(got10, train[10:15], atol=1e-5)
+            print("  PASS: Goal 10")
 
-            # Goal 14: inclusive ID range count
-            assert int(run_cmd(cli + ["14", "0", "99"], env).stdout.strip()) == 100
-            assert int(run_cmd(cli + ["14", "10", "20"], env).stdout.strip()) == 11
-            print("  PASS: Goal 14")
+            # Goal 11: reverse kNN: result vectors are among the m nearest of V and have V in their k nearest
+            k11, m11 = 10, 60
+            got11 = as_ids(out_vectors(["11", str(k11), f1, str(m11)]))
+            cand = set(np.argsort(d0)[:m11].tolist())
+            assert set(got11) <= cand
+            dtrain = 1.0 - train_u @ train_u.T
+            for x in got11:  # fewer than k other vectors strictly closer to x than V is (small tolerance for PQ/float32)
+                closer = int((np.delete(dtrain[x], x) < d0[x] - 1e-5).sum())
+                assert closer < k11 + 2, (x, closer)
+            print(f"  PASS: Goal 11 ({len(got11)} reverse neighbors)")
 
-            # Goal 17: cosine distance
-            d17 = float(run_cmd(cli + ["17", "0", "10"], env).stdout.strip())
-            a, b = train[0].astype(np.float64), train[10].astype(np.float64)
-            expected_d = 1.0 - float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
-            assert abs(d17 - expected_d) < 1e-6, f"got {d17}, expected {expected_d}"
-            print(f"  PASS: Goal 17 (cosine={d17:.8f})")
+            # Goal 12: the input vector with the largest distance to its k-th neighbor
+            k12 = 10
+            kth = np.sort(exact(test[1:6]), axis=1)[:, k12 - 1]
+            got12 = out_vectors(["12", f5, str(k12)])
+            assert len(got12) == 1 and np.allclose(got12[0], test[1 + int(np.argmax(kth))], atol=1e-5)
+            print("  PASS: Goal 12")
 
-            print("[4/4] Testing error handling (exit code 2)...")
+            print("[4/5] Testing error handling (exit code 2)...")
+            empty = root / "empty.csv"
+            empty.write_text("")
+            bad_dim = write_inputs("bad_dim.csv", test[:1, :DIM - 1])
+            zero = write_inputs("zero.csv", np.zeros((1, DIM)))
             bad_cases = [
-                ["8", "0", "5"],          # dropped
-                ["9", "0", "5"],          # dropped
-                ["12", "0"],              # undefined
-                ["15", "0"],              # TBD
-                ["16", "512"],            # TBD
-                ["2", "9999", "5"],       # out-of-range id
-                ["2", "0", "101"],        # out-of-range k
-                ["3", "0, 10", "4"],      # spaces in <ids>
-                ["10", "0", "0.5", "0.2"],  # r_min > r_max
-                ["14", "20", "10"],       # id_from > id_to
+                ["13", "0"],                      # removed goal
+                ["14", "0", "9"],                 # removed goal
+                ["17", "0", "10"],                # removed goal
+                ["2", str(root / "missing.csv"), "5"],  # file not found
+                ["2", str(empty), "5"],           # no vectors
+                ["2", f5, "5"],                   # 5 vectors where 1 is expected
+                ["2", bad_dim, "5"],              # wrong dimension
+                ["2", zero, "5"],                 # zero vector (cosine undefined)
+                ["2", f1, "0"],                   # k < 1
+                ["2", f1, str(N_TRAIN + 1)],      # k > rows
+                ["3", f5, "1,2,3"],               # k_list length differs from the vector count
+                ["7", f1, "0.5", "0.2"],          # r_min > r_max
+                ["5", f1, "-0.1"],                # negative distance
+                ["9", f5],                        # midpoint needs exactly 2 vectors
+                ["10", "20", "10"],               # begin > end
+                ["1", f1],                        # wrong number of parameters
             ]
             for case in bad_cases:
-                run_cmd(cli + case, env, expect_code=2)
+                run_cmd(cli + ["exec"] + case, env, expect_code=2)
             print(f"  PASS: all {len(bad_cases)} invalid/unavailable cases returned exit code 2")
+
+            print("[5/5] Testing db clean / db load / db exec on an empty database / db test...")
+            run_cmd(cli + ["clean"], env)
+            assert not list(db_dir.glob("*.lance")), "table not dropped"
+            run_cmd(cli + ["exec", "2", f1, "5"], env, expect_code=1)  # nothing loaded
+            run_cmd(cli + ["load", "nosuchdataset"], env, expect_code=2)
+            run_cmd(cli + ["load", "cohere"], env)  # short name; train.csv of the synthetic dataset
+            assert len(out_vectors(["2", f1, "5"])) == 5
+            assert (db_dir / "vectors.lance").exists() and not (db_dir / f"{DATASET.replace('-', '_')}.lance").exists(), "one table name for all datasets"
+            (data_dir / DATASET / "test_plan.txt").write_text(
+                "# test plan\n1  test.csv ground_truth.csv\n2  inputs/vector.csv 5\n3  inputs/set.csv 5   # set\n"
+                "5  inputs/vector.csv 0.5\n9  inputs/pair.csv\n10 10 14\n11 10 inputs/vector.csv 30\n12 inputs/set.csv 3\n"
+            )
+            inputs = data_dir / DATASET / "inputs"
+            inputs.mkdir()
+            for name, rows in (("vector.csv", test[:1]), ("set.csv", test[1:6]), ("pair.csv", test[6:8])):
+                (inputs / name).write_text("\n".join(",".join(f"{float(x):.7g}" for x in r) for r in rows) + "\n")
+            out_t = run_cmd(cli + ["test", "cohere"], env)
+            csv_paths = sorted(results_dir.glob(f"test_{DATASET}_*.csv"))
+            assert len(csv_paths) == 1 and str(csv_paths[0]) in out_t.stdout, out_t.stdout
+            with open(csv_paths[0], newline="") as fh:
+                trows = list(csv.DictReader(fh))
+            assert [r["step"] for r in trows] == ["load"] + ["exec"] * 8 + ["clean"], [r["step"] for r in trows]
+            assert all(r["status"] == "ok" for r in trows), trows
+            assert all(float(r["time_ms"]) > 0 and float(r["cpu_ms"]) >= 0 and float(r["ram_peak_mb"]) > 0 for r in trows)
+            thr = {r["query"]: float(r["throughput"]) * float(r["time_ms"]) / 1000 for r in trows if r["step"] == "exec"}
+            assert round(thr["1"]) == N_TEST and round(thr["3"]) == 5 and round(thr["2"]) == 1 and round(thr["9"]) == 2, thr
+            assert round(float(trows[0]["throughput"]) * float(trows[0]["time_ms"]) / 1000) == N_TRAIN
+            assert not list(db_dir.glob("*.lance")), "db test did not clean"
+            print(f"  PASS: clean, load, exec on empty db (exit 1), db test -> {csv_paths[0].name}")
         except Exception:
             log_fh.flush()
             if server_log.exists():

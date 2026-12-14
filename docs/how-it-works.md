@@ -2,8 +2,8 @@
 
 This document walks through the whole project: what each file does, what happens when you run a command, and why it
 was written that way. It describes the code as it is now (two containers, five baseline datasets plus optional
-`uform-wiki-1m`, CSV import from Hugging Face, two-part DDL, stateless `POST /search`, and active goals 1–7, 10–11,
-13–14, 17 of the class baseline). The README has the commands; this file explains what is behind them.
+`uform-wiki-1m`, CSV import from Hugging Face, two-part DDL, stateless `POST /search`, and active goals 1–12
+of the agreed common query list). The README has the commands; this file explains what is behind them.
 
 ## 1. The big picture
 
@@ -43,11 +43,11 @@ Four ideas shape the design:
 | File | Runs in | What it does |
 |---|---|---|
 | `src/lancedb_bench/config.py` | both | Paths, `BASELINE_DATASETS` / `EXTRA_DATASETS`, `LOAD_BATCH_ROWS=50000`, `RANDOM_SEED=42`, index defaults |
-| `src/lancedb_bench/spec.py` | both | Active goals (`1–7`, `10–11`, `13–14`, `17`), `parse_ids`, unavailable/TBD goals (`8–9`, `12`, `15–16`), usage text |
+| `src/lancedb_bench/spec.py` | both | Active goals `1–12`, parameter converters (input vector files, k lists, radii), removed goals, usage text |
 | `src/lancedb_bench/data.py` | both | Streaming readers for `train.csv`, `test.csv`, `ground_truth.csv` |
 | `src/lancedb_bench/metrics.py` | both | Recall@k, latency percentiles, folder size, `PeakRss` (memory sampling) |
 | `src/lancedb_bench/results.py` | both | The two 14-column result files `build.csv` and `search.csv` |
-| `src/lancedb_bench/goals.py` | db | Active DB-side goals (`2–7`, `10–11`, `13–14`, `17`) and range/KNN search helpers |
+| `src/lancedb_bench/goals.py` | db | DB-side goals `2–12` and kNN/range search helpers |
 | `src/lancedb_bench/legacy_goals.py` | unused | Preserved legacy goals (`goal_3`..`goal_6`: modulo filter & K-means from earlier draft) |
 | `src/lancedb_bench/server.py` | db | Stateless FastAPI service (`/goal/{n}`, `/search`, `/datasets`, `/info`, `/health`, `/reload`) |
 | `src/lancedb_bench/client.py` | client | HTTP client + Goal 1 per-query benchmark runner (`run_benchmark`) |
@@ -210,12 +210,22 @@ hundreds of MB, and why it is approximate.
 
 ### 6.3 The goals (`src/lancedb_bench/goals.py` and `client.py`)
 
-Active DB-side goals (`2–7`, `10–11`, `13–14`, `17`) live in `goals.py`, taking a `Context` and returning
-`{"lines": [...], "note": "..."}`. Goal `1` (`db 1 <n_queries> <k>`) is client-driven in `Client.run_benchmark` (`client.py`)
-so every query crosses HTTP (`POST /search` with raw float32 bytes) and records both client end-to-end latency
-(`p50_ms..p99_ms`) and DB-internal latency (`db_p50_ms..db_p99_ms`). Goals `8`/`9` (dropped) and `12`/`15`/`16` (TBD)
-are rejected by `spec.parse_params` with exit code 2. Legacy clustering and modulo-filter code is preserved unused in
-`src/lancedb_bench/legacy_goals.py`.
+DB-side goals `2–12` live in `goals.py`, taking a `Context` and the parsed parameters and returning `{"lines": [...], "note": "..."}`.
+They follow the agreed common query list: input vectors are text files that the **client** reads (`spec.py` converters), so the
+server receives plain lists of numbers; output lines are the stored vectors (comma-separated float32), ordered by `(distance, id)`,
+and the database is searched as is (nothing excluded). kNN goals use the IVF_PQ index (`search`); the range goals `5–8` use the exact
+flat scan (`range_search_all`). Goal `1` (`db exec 1 <test.csv> <ground_truth.csv>`) is client-driven in `Client.ground_truth_check`
+(`client.py`): every test vector goes through `POST /search` (raw float32 bytes, answer: ids, distances, `db_ms`) and is compared with
+the ground truth (recall@k, ties, distance error). The latency benchmark (`Client.run_benchmark`, run by `scripts/bench.py`) records
+client end-to-end latency (`p50_ms..p99_ms`) and DB-internal latency (`db_p50_ms..db_p99_ms`). Goals `13`, `14`, `17` were removed with the
+move to the common list. Legacy clustering and modulo-filter code is preserved unused in `src/lancedb_bench/legacy_goals.py`.
+
+**The agreed CLI** (`cli.py`): `db load <dataset>` calls `POST /load`, which runs `scripts/populate.py --skip-recall-check` in a child process of the
+server (so the container's CPU/RAM counters cover it) and records the dataset in `<DB_URI>/loaded_dataset.txt`; every dataset uses the one
+table `vectors` (`config.TABLE_NAME`). `db exec` calls the goal functions on the loaded dataset, `db clean` calls `POST /clean`
+(drop table). `db test` (`runner.py`) reads the dataset's `test_plan.txt`, then runs load, each query and clean, each wrapped in
+`Client.measured`: the client clock around the call, plus `POST /measure/start|stop`, which sample the db container's cgroup (`measure.py`:
+`cpu.stat` for CPU time, `memory.current` every 50 ms for the RAM peak; process-tree fallback outside a cgroup).
 
 ### 6.4 The HTTP wrapper (`src/lancedb_bench/server.py`)
 
@@ -229,7 +239,7 @@ caches `dataset name -> Context`.
 | `GET /datasets` | Fresh status of every registered dataset, row counts, sizes, and indexes |
 | `POST /reload` | Clears cached table handles so the next call opens the latest version |
 | `POST /search` | Single vector KNN search from raw `float32` request bytes -> `{"ids": [...], "db_ms": ...}` |
-| `POST /goal/{n}` | Runs DB-side goal `n` (`2–7`, `10–11`, `13–14`, `17`) with `{"dataset": ..., "params": [...]}` |
+| `POST /goal/{n}` | Runs DB-side goal `n` (`2–12`) with `{"dataset": ..., "params": [...]}` |
 
 `POST /goal/{n}` converts the parameters with `spec.parse_params` and calls the function in `goals.py`. Status codes: 422
 invalid parameters (including an unknown dataset), 409 a precondition is missing (goal 5 or 6 before goal 4), 503 the table

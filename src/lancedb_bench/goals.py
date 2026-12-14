@@ -1,12 +1,13 @@
-"""Goals of the class baseline (section 8), run inside the db container next to the embedded LanceDB.
+"""Goals 2-12 of the class baseline (section 8), run inside the db container next to the embedded LanceDB.
 
-Every goal returns {"lines": [...], "note": "..."}: `lines` are the result (printed to stdout by the CLI, nearest
-first, as `id distance` unless stated otherwise), `note` is extra information for stderr.
+Every goal returns {"lines": [...], "note": "..."}: `lines` are the result (printed to stdout by the CLI, one vector
+per line as comma-separated numbers, nearest first, unless the goal says otherwise), `note` is extra information for stderr.
 Bad parameters raise InvalidParameters (CLI exit code 2); a missing precondition raises NotReady (exit code 1).
-Goal 1 (benchmark) is orchestrated by the client across /benchmark/* and /search so both client end-to-end latency
-and DB-internal search latency are recorded.
+Goal 1 (ground truth check) is orchestrated by the client over POST /search; the old per-setting benchmark
+(`Client.run_benchmark`, scripts/bench.py) records client end-to-end and DB-internal latency.
 """
 import json
+import statistics
 import time
 from dataclasses import dataclass
 
@@ -138,153 +139,167 @@ def as_lines(ids: list[int], dists: list[float]) -> list[str]:
     return [f"{i} {d:.6f}" for i, d in zip(ids, dists)]
 
 
-# Goal 1 (`db 1 <n_queries> <k>`) is client-driven in client.py (`Client.run_benchmark`) via /benchmark/* and /search,
-# so end-to-end client latency and DB-internal latency are both measured per query.
+# Goal 1 (`db 1 <test.csv> <ground_truth.csv>`) is client-driven in client.py (`Client.ground_truth_check`) via /search.
+#
+# Goals 2-12 follow the agreed common query list. Input vectors arrive as lists of numbers (the client read the files),
+# the database is searched as is (an input vector that is stored in the table is its own nearest neighbor), ties are
+# ordered by (distance, id), and every result vector is printed as comma-separated float32 numbers, one per line.
 
 
-def goal_2(ctx: Context, row_id: int, k: int) -> dict:
-    """db 2 <id> <k>: the k nearest neighbors of a stored vector (excluding itself)."""
-    ctx.check_k(k)
-    return {"lines": as_lines(*neighbors_of(ctx, row_id, k))}
+def check_k_rows(ctx: Context, k: int) -> None:
+    if not 1 <= k <= ctx.rows:
+        raise InvalidParameters(f"k must be from 1 to {ctx.rows} (rows of {ctx.ds.name}), got {k}")
 
 
-def goal_3(ctx: Context, ids: list[int], k: int) -> dict:
-    """db 3 <ids> <k>: the k nearest neighbors of each vector in <ids> (all members excluded)."""
-    ctx.check_k(k)
-    vecs = fetch_vectors(ctx, ids)
-    exclude = set(ids)
-    ask = min(k + len(exclude), ctx.rows)
+def check_dim(ctx: Context, vectors: np.ndarray) -> np.ndarray:
+    if vectors.shape[1] != ctx.dim:
+        raise InvalidParameters(f"vectors have dimension {vectors.shape[1]}, {ctx.ds.name} has {ctx.dim}")
+    return vectors.astype(np.float32)
+
+
+def fmt_vector(vec) -> str:
+    return ",".join(str(x) for x in np.asarray(vec, dtype=np.float32))
+
+
+def fetch_by_ids(ctx: Context, ids: list[int]) -> dict[int, np.ndarray]:
+    """Stored vectors of the given ids (chunked, so a large sphere does not build a huge filter)."""
+    out: dict[int, np.ndarray] = {}
+    unique = list(dict.fromkeys(ids))
+    for start in range(0, len(unique), 2000):
+        chunk = unique[start:start + 2000]
+        rows = ctx.table.search().where(f"id IN ({', '.join(map(str, chunk))})").select(["id", "vector"]).limit(len(chunk)).to_arrow()
+        out.update({int(i): np.asarray(v, dtype=np.float32) for i, v in zip(rows["id"].to_pylist(), rows["vector"].to_pylist())})
+    return out
+
+
+def vector_lines(ctx: Context, hits: list[tuple[int, float]]) -> list[str]:
+    """Output lines (the stored vectors) for hits, in the hits' order."""
+    vecs = fetch_by_ids(ctx, [i for i, _ in hits])
+    return [fmt_vector(vecs[i]) for i, _ in hits]
+
+
+def knn(ctx: Context, vec: np.ndarray, k: int) -> list[tuple[int, float]]:
+    """k nearest (id, distance), ordered by (distance, id)."""
+    res = search(ctx, vec, k)
+    hits = [(int(i), float(d)) for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist())]
+    return sorted(hits, key=lambda h: (h[1], h[0]))
+
+
+def sphere(ctx: Context, vec: np.ndarray, r: float, r_min: float | None = None) -> list[tuple[int, float]]:
+    """Every (id, distance) with r_min <= distance <= r (exact flat scan), ordered by (distance, id)."""
+    return sorted(range_search_all(ctx, vec, r, r_min), key=lambda h: (h[1], h[0]))
+
+
+def goal_2(ctx: Context, vectors: np.ndarray, k: int) -> dict:
+    """db 2 <vector_file> <k>: the k nearest vectors of one vector."""
+    check_k_rows(ctx, k)
+    vec = check_dim(ctx, vectors)[0]
+    return {"lines": vector_lines(ctx, knn(ctx, vec, k))}
+
+
+def goal_3(ctx: Context, vectors: np.ndarray, ks: list[int]) -> dict:
+    """db 3 <vectors_file> <k_list>: the k_i nearest vectors of each input vector, in input order (one k applies to all)."""
+    vecs = check_dim(ctx, vectors)
+    if len(ks) == 1:
+        ks = ks * len(vecs)
+    if len(ks) != len(vecs):
+        raise InvalidParameters(f"{len(vecs)} vectors but {len(ks)} values of k")
+    hits = []
+    for vec, k in zip(vecs, ks):
+        check_k_rows(ctx, k)
+        hits.extend(knn(ctx, vec, k))
+    return {"lines": vector_lines(ctx, hits)}
+
+
+def goal_4(ctx: Context, vectors: np.ndarray, k: int) -> dict:
+    """db 4 <vectors_file> <k>: the k vectors nearest to the set as a whole (distance = to the nearest member)."""
+    check_k_rows(ctx, k)
+    best: dict[int, float] = {}
+    for vec in check_dim(ctx, vectors):
+        for i, d in knn(ctx, vec, k):
+            if i not in best or d < best[i]:
+                best[i] = d
+    top = sorted(best.items(), key=lambda h: (h[1], h[0]))[:k]
+    return {"lines": vector_lines(ctx, top)}
+
+
+def goal_5(ctx: Context, vectors: np.ndarray, distance: float) -> dict:
+    """db 5 <vector_file> <distance>: all vectors within cosine distance <= distance (inclusive)."""
+    return {"lines": vector_lines(ctx, sphere(ctx, check_dim(ctx, vectors)[0], distance))}
+
+
+def goal_6(ctx: Context, vectors: np.ndarray, distance: float) -> dict:
+    """db 6 <vectors_file> <distance>: line 1 = counts per input vector, then the sphere of each vector."""
+    groups = [sphere(ctx, vec, distance) for vec in check_dim(ctx, vectors)]
+    return {"lines": [",".join(str(len(g)) for g in groups)] + vector_lines(ctx, [h for g in groups for h in g])}
+
+
+def goal_7(ctx: Context, vectors: np.ndarray, r_min: float, r_max: float) -> dict:
+    """db 7 <vector_file> <r_min> <r_max>: all vectors with r_min <= distance <= r_max (donut)."""
+    if r_min > r_max:
+        raise InvalidParameters(f"r_min ({r_min}) must not be larger than r_max ({r_max})")
+    return {"lines": vector_lines(ctx, sphere(ctx, check_dim(ctx, vectors)[0], r_max, r_min))}
+
+
+def goal_8(ctx: Context, vectors: np.ndarray, distance: float) -> dict:
+    """db 8 <vectors_file> <distance>: per input vector `mean,median,stdev,variance` of the distances within the sphere
+    (population stdev/variance; an empty sphere gives `,,,`)."""
     lines = []
-    for member_id in ids:
-        res = search(ctx, vecs[member_id], ask)
-        pairs = [
-            (int(i), float(d))
-            for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist())
-            if i not in exclude
-        ][:k]
-        for nbr_id, dist in pairs:
-            lines.append(f"{member_id} {nbr_id} {dist:.6f}")
+    for vec in check_dim(ctx, vectors):
+        d = [dist for _, dist in sphere(ctx, vec, distance)]
+        lines.append(",".join(repr(float(x)) for x in (
+            statistics.fmean(d), statistics.median(d), statistics.pstdev(d), statistics.pvariance(d))) if d else ",,,")
     return {"lines": lines}
 
 
-def goal_4(ctx: Context, ids: list[int], k: int) -> dict:
-    """db 4 <ids> <k>: the k nearest neighbors of a set of stored vectors, k in total deduplicated (members excluded)."""
-    ctx.check_k(k)
-    vecs = fetch_vectors(ctx, ids)
-    exclude = set(ids)
-    ask = min(k + len(exclude), ctx.rows)
-    best: dict[int, float] = {}
-    for member_id in ids:
-        res = search(ctx, vecs[member_id], ask)
-        for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist()):
-            i = int(i)
-            if i in exclude:
-                continue
-            d = float(d)
-            if i not in best or d < best[i]:
-                best[i] = d
-    top = sorted(best.items(), key=lambda pair: (pair[1], pair[0]))[:k]
-    return {"lines": as_lines([p[0] for p in top], [p[1] for p in top])}
+def goal_9(ctx: Context, vectors: np.ndarray) -> dict:
+    """db 9 <vectors_file>: the nearest vector to the midpoint A/|A| + B/|B| of two input vectors."""
+    if len(vectors) != 2:
+        raise InvalidParameters(f"expected exactly 2 vectors, found {len(vectors)}")
+    check_dim(ctx, vectors)
+    a, b = vectors[0], vectors[1]
+    mid = a / np.linalg.norm(a) + b / np.linalg.norm(b)
+    if np.linalg.norm(mid) < 1e-9:
+        raise InvalidParameters("A and B have opposite directions, the midpoint is undefined")
+    return {"lines": vector_lines(ctx, knn(ctx, mid.astype(np.float32), 1))}
 
 
-def goal_5(ctx: Context, row_id: int, radius: float) -> dict:
-    """db 5 <id> <radius>: all vectors within the cosine distance radius of a stored vector (at most 100)."""
-    check_radius(radius)
-    ids, dists = neighbors_of(ctx, row_id, MAX_RESULTS)
-    inside = [(i, d) for i, d in zip(ids, dists) if d <= radius]
-    note = f"{len(inside)} results within radius {radius}" + (" (limit of 100 reached)" if len(inside) == MAX_RESULTS else "")
-    return {"lines": as_lines([p[0] for p in inside], [p[1] for p in inside]), "note": note}
+def goal_10(ctx: Context, begin: int, end: int) -> dict:
+    """db 10 <begin> <end>: the stored vectors with begin <= id <= end, by ascending id."""
+    if begin > end:
+        raise InvalidParameters(f"begin ({begin}) must not be larger than end ({end})")
+    rows = ctx.table.search().where(f"id >= {begin} AND id <= {end}").select(["id", "vector"]).limit(end - begin + 1).to_arrow()
+    pairs = sorted(zip(rows["id"].to_pylist(), rows["vector"].to_pylist()))
+    return {"lines": [fmt_vector(v) for _, v in pairs]}
 
 
-def goal_6(ctx: Context, ids: list[int], radius: float) -> dict:
-    """db 6 <ids> <radius>: count of distinct vectors within cosine distance radius of any vector in <ids> (members excluded)."""
-    check_radius(radius)
-    vecs = fetch_vectors(ctx, ids)
-    exclude = set(ids)
-    union_ids: set[int] = set()
-    for member_id in ids:
-        union_ids.update(nbr_id for nbr_id, _ in range_search_all(ctx, vecs[member_id], radius) if nbr_id not in exclude)
-    return {"lines": [str(len(union_ids))]}
+def goal_11(ctx: Context, k: int, vectors: np.ndarray, m: int) -> dict:
+    """db 11 <k> <vector_file> <m>: reverse kNN. Candidates X = the m nearest vectors of V; x in X is a result when fewer
+    than k other vectors are strictly closer to x than V is (a tie with the k-th neighbor counts as in)."""
+    check_k_rows(ctx, k)
+    check_k_rows(ctx, m)
+    vec = check_dim(ctx, vectors)[0]
+    candidates = knn(ctx, vec, m)
+    stored = fetch_by_ids(ctx, [i for i, _ in candidates])
+    hits = []
+    for x_id, d_xv in candidates:
+        others = [d for i, d in knn(ctx, stored[x_id], k + 1) if i != x_id][:k]
+        if len(others) < k or others[k - 1] >= d_xv:
+            hits.append((x_id, d_xv))
+    return {"lines": vector_lines(ctx, hits)}
 
 
-def goal_7(ctx: Context, id_a: int, id_b: int, k: int) -> dict:
-    """db 7 <id_a> <id_b> <k>: k nearest neighbors of the normalized midpoint of two stored vectors (both excluded)."""
-    ctx.check_id(id_a, "id_a")
-    ctx.check_id(id_b, "id_b")
-    ctx.check_k(k)
-    a = fetch_vector(ctx, id_a).astype(np.float64)
-    b = fetch_vector(ctx, id_b).astype(np.float64)
-    norm_a, norm_b = float(np.linalg.norm(a)), float(np.linalg.norm(b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        raise InvalidParameters("cannot compute normalized midpoint when a vector has zero norm")
-    mid = a / norm_a + b / norm_b
-    norm_mid = float(np.linalg.norm(mid))
-    if norm_mid == 0.0:
-        raise InvalidParameters("cannot compute normalized midpoint of opposite vectors (zero sum)")
-    query = (mid / norm_mid).astype(np.float32)
-    exclude = {id_a, id_b}
-    res = search(ctx, query, min(k + len(exclude), ctx.rows))
-    pairs = [
-        (int(i), float(d))
-        for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist())
-        if i not in exclude
-    ][:k]
-    return {"lines": as_lines([p[0] for p in pairs], [p[1] for p in pairs])}
-
-
-def goal_10(ctx: Context, row_id: int, r_min: float, r_max: float) -> dict:
-    """db 10 <id> <r_min> <r_max>: all vectors in the donut [r_min, r_max] around a stored vector (at most 100)."""
-    check_radius(r_min, "r_min")
-    check_radius(r_max, "r_max")
-    if r_min > r_max:
-        raise InvalidParameters(f"r_min ({r_min}) must not be larger than r_max ({r_max})")
-    vec = fetch_vector(ctx, row_id)
-    inside = [(i, d) for i, d in range_search_all(ctx, vec, r_max, r_min) if i != row_id][:MAX_RESULTS]
-    note = f"{len(inside)} results in [{r_min}, {r_max}]" + (" (limit of 100 reached)" if len(inside) == MAX_RESULTS else "")
-    return {"lines": as_lines([p[0] for p in inside], [p[1] for p in inside]), "note": note}
-
-
-def goal_11(ctx: Context, ids: list[int], radius: float) -> dict:
-    """db 11 <ids> <radius>: batch analytics (count mean median stddev variance) of pooled distances within radius."""
-    check_radius(radius)
-    vecs = fetch_vectors(ctx, ids)
-    pooled: list[float] = []
-    for member_id in ids:
-        pooled.extend(d for nbr_id, d in range_search_all(ctx, vecs[member_id], radius) if nbr_id != member_id)
-    count = len(pooled)
-    if count == 0:
-        return {"lines": ["0 0.000000 0.000000 0.000000 0.000000"], "note": "no neighbors found within radius"}
-    arr = np.asarray(pooled, dtype=np.float64)
-    mean = float(np.mean(arr))
-    median = float(np.median(arr))
-    variance = float(np.var(arr, ddof=0))
-    stddev = float(np.std(arr, ddof=0))
-    return {"lines": [f"{count} {mean:.6f} {median:.6f} {stddev:.6f} {variance:.6f}"]}
-
-
-def goal_13(ctx: Context, row_id: int) -> dict:
-    """db 13 <id>: select: print the stored vector with this id as one line of numbers."""
-    vec = fetch_vector(ctx, row_id)
-    return {"lines": [" ".join(f"{float(v):.8g}" for v in vec)]}
-
-
-def goal_14(ctx: Context, id_from: int, id_to: int) -> dict:
-    """db 14 <id_from> <id_to>: count vectors with id_from <= id <= id_to (inclusive)."""
-    ctx.check_id(id_from, "id_from")
-    ctx.check_id(id_to, "id_to")
-    if id_from > id_to:
-        raise InvalidParameters(f"id_from ({id_from}) must not be larger than id_to ({id_to})")
-    count = ctx.table.count_rows(filter=f"id >= {id_from} AND id <= {id_to}")
-    return {"lines": [str(count)]}
-
-
-def goal_17(ctx: Context, id_a: int, id_b: int) -> dict:
-    """db 17 <id_a> <id_b>: the cosine distance between two stored vectors, computed in float64."""
-    ctx.check_id(id_a, "id_a")
-    ctx.check_id(id_b, "id_b")
-    a, b = fetch_vector(ctx, id_a).astype(np.float64), fetch_vector(ctx, id_b).astype(np.float64)
-    distance = 1 - float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
-    return {"lines": [f"{distance:.8f}"]}
+def goal_12(ctx: Context, vectors: np.ndarray, k: int) -> dict:
+    """db 12 <vectors_file> <k>: the input vector with the largest distance to its k-th nearest neighbor (ties: first)."""
+    check_k_rows(ctx, k)
+    best, best_dist = 0, -1.0
+    for n, vec in enumerate(check_dim(ctx, vectors)):
+        hits = knn(ctx, vec, k)
+        if len(hits) < k:
+            raise NotReady(f"the search returned {len(hits)} < k={k} vectors")
+        if hits[k - 1][1] > best_dist:
+            best, best_dist = n, hits[k - 1][1]
+    return {"lines": [fmt_vector(vectors[best])]}
 
 
 def run_setting(
@@ -318,9 +333,9 @@ GOAL_FUNCTIONS = {
     5: goal_5,
     6: goal_6,
     7: goal_7,
+    8: goal_8,
+    9: goal_9,
     10: goal_10,
     11: goal_11,
-    13: goal_13,
-    14: goal_14,
-    17: goal_17,
+    12: goal_12,
 }

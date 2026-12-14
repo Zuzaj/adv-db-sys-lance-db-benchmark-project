@@ -1,0 +1,20 @@
+{
+  "radii": {
+    "sphere": 0.640157,
+    "donut": [
+      0.626417,
+      0.64316
+    ],
+    "set": 0.592529
+  },
+  "q5_sphere_count": 50,
+  "q6_counts_per_vector": [
+    30,
+    16,
+    10,
+    23,
+    0
+  ],
+  "q6_min_gap_to_radius": 7.211000000006962e-06,
+  "q7_donut_count": 40
+}

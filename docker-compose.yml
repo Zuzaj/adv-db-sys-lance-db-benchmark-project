@@ -83,6 +83,8 @@ services:
       - REFINE_FACTOR
     volumes:
       - ./data:/data:ro
+      - ./data:/workspace/data:ro         # so `db 1 data/<dataset>/test.csv ...` paths from queries/*/commands.md resolve
+      - ./queries:/workspace/queries:ro   # input vector files: `db 2 queries/<dataset>/vector_1.csv 10`
       - ./results:/results
     command: python scripts/bench.py
 

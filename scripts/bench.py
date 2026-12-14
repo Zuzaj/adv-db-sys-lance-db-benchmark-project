@@ -1,4 +1,4 @@
-"""Client side: run the benchmark goal (db 1) for k = 10 and 100 on one or all baseline datasets (`docker compose run --rm benchmark`).
+"""Client side: latency/recall benchmark for k = 10 and 100 on one or all baseline datasets (loads each dataset first if needed) (`docker compose run --rm benchmark`).
 
 Reads test.csv and ground_truth.csv from DATA_DIR (/data, read-only), sends each query individually over HTTP to
 POST /search, records both client end-to-end latency and DB-internal latency, and appends rows to RESULTS_DIR/search.csv.
@@ -22,10 +22,13 @@ def main() -> None:
     client.reload()
     failed = False
     for ds in select_datasets(args.dataset):
+        if client.loaded() != ds.name:  # one table, one dataset at a time
+            print(f"\nloading {ds.name} ...")
+            client.load(ds.name)
         for k in args.k:
             print(f"\n{ds.name}, k={k}")
             try:
-                out = client.goal(1, ds.name, [args.n_queries, k])
+                out = client.run_benchmark(ds.name, args.n_queries, k)
             except InvalidParameters as exc:
                 print(f"  skipped: {exc}")
                 continue

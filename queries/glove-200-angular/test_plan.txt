@@ -1,0 +1,13 @@
+# test plan for glove-200-angular (paths relative to this folder or to data/glove-200-angular/); run: db test glove-200-angular --plan queries/glove-200-angular/test_plan.txt
+1 test.csv ground_truth.csv
+2 vector.csv 10
+3 set.csv 10
+4 set.csv 20
+5 vector.csv 0.640157
+6 set.csv 0.592529
+7 vector.csv 0.626417 0.64316
+8 set.csv 0.592529
+9 pair.csv
+10 100 109
+11 100 vector.csv 200
+12 set.csv 10

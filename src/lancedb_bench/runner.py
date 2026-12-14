@@ -1,0 +1,107 @@
+"""`db test <dataset>`: the full measured cycle, run from the client.
+
+1. `db load <dataset>`                       (measured; throughput = rows loaded per second)
+2. every query of the dataset's test plan, executed once and measured (results are not printed)
+3. `db clean`                                (measured)
+
+The test plan is `<dataset folder>/test_plan.txt`, shared by all teams: one query per line, written exactly as the parameters
+of `db exec` (query number, then its parameters); paths are relative to the dataset folder; `#` starts a comment.
+Only the performance is reported: a summary table on stdout and a CSV file in RESULTS_DIR.
+
+Measures (CPU time and RAM peak come from the db container, see measure.py):
+  time_ms        latency on the client clock around the query only (input files are read before the timer starts)
+  cpu_ms         CPU time used by the db container during the step, summed over all cores
+  cores          cpu_ms / time_ms: average number of busy cores
+  ram_peak_mb    peak memory of the db container during the step
+  throughput     query vectors handled per second (Q1: all test vectors, a file with n vectors: n, otherwise 1);
+                 for load: rows loaded per second
+"""
+import csv
+import time
+from pathlib import Path
+
+from lancedb_bench.client import Client, InvalidParameters
+from lancedb_bench.config import RESULTS_DIR, Dataset
+from lancedb_bench.spec import GOALS
+
+PLAN_FILE = "test_plan.txt"
+COLUMNS = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "ram_peak_mb", "throughput", "status"]
+
+
+def resolve_path(token: str, bases: list[Path]) -> str:
+    """A plan parameter that names an existing file (relative to the plan's or the dataset's folder) becomes its full path."""
+    for base in bases:
+        if (base / token).is_file():
+            return str(base / token)
+    return token
+
+
+def read_plan(plan: Path, ds: Dataset) -> list[tuple[int, str, list[str]]]:
+    """[(query number, parameter text as written in the plan, parameters with resolved paths), ...]"""
+    if not plan.is_file():
+        raise InvalidParameters(f"no test plan: {plan} (one `db exec` parameter line per query)")
+    steps = []
+    for n, line in enumerate(plan.read_text(encoding="utf-8").splitlines(), start=1):
+        tokens = line.split("#", 1)[0].split()
+        if not tokens:
+            continue
+        if not tokens[0].isdigit() or int(tokens[0]) not in GOALS:
+            raise InvalidParameters(f"{plan}:{n}: '{tokens[0]}' is not a query number (active: {', '.join(map(str, GOALS))})")
+        steps.append((int(tokens[0]), " ".join(tokens[1:]), [resolve_path(t, [plan.parent, ds.dir]) for t in tokens[1:]]))
+    if not steps:
+        raise InvalidParameters(f"{plan}: no queries in the plan")
+    return steps
+
+
+def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput, status: str) -> dict:
+    return {
+        "timestamp": ts, "dataset": ds.name, "step": step, "query": query, "params": params,
+        "time_ms": round(m["time_ms"], 3), "cpu_ms": m["cpu_ms"], "cores": round(m["cores"], 2), "ram_peak_mb": m["ram_peak_mb"],
+        "throughput": "" if throughput is None else round(throughput, 1), "status": status,
+    }
+
+
+def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool = False, log=print) -> tuple[Path, list[dict]]:
+    """Run the cycle for one dataset. Returns (path of the results CSV, its rows)."""
+    plan = plan or ds.dir / PLAN_FILE
+    steps = read_plan(plan, ds)
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    rows: list[dict] = []
+
+    log(f"===== db test {ds.name}: {len(steps)} queries from {plan} =====")
+    log("load ...")
+    info, m = client.measured(lambda: client.load(ds.name, reset=True))
+    rows.append(row(ts, ds, "load", "", "train.csv", m, info["rows"] / (m["time_ms"] / 1000), "ok"))
+
+    for number, text, params in steps:
+        log(f"Q{number} {text} ...")
+        try:
+            run, n_vectors = client.prepare(number, params)  # reads the input files: not measured
+            out, m = client.measured(run)
+            status = "FAILED" if out.get("failed") else "ok"
+            rows.append(row(ts, ds, "exec", number, text, m, n_vectors / (m["time_ms"] / 1000), status))
+        except (InvalidParameters, ValueError, RuntimeError) as exc:
+            rows.append(row(ts, ds, "exec", number, text, {"time_ms": 0, "cpu_ms": 0, "cores": 0, "ram_peak_mb": 0}, None,
+                            f"error: {str(exc)[:120]}".replace("\n", " ")))
+
+    if not keep:
+        log("clean ...")
+        _, m = client.measured(client.clean)
+        rows.append(row(ts, ds, "clean", "", "", m, None, "ok"))
+
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = RESULTS_DIR / f"test_{ds.name}_{ts}.csv"
+    with open(path, "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return path, rows
+
+
+def print_summary(ds: Dataset, rows: list[dict], path: Path) -> None:
+    print(f"\n{ds.name}")
+    print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'ram MB':>9}{'per s':>10}  status   params")
+    for r in rows:
+        print(f"{r['step']:<6}{str(r['query']):<7}{r['time_ms']:>12,.1f}{r['cpu_ms']:>12,.1f}{r['cores']:>7}"
+              f"{r['ram_peak_mb']:>9,.0f}{str(r['throughput']):>10}  {r['status']:<8} {r['params']}")
+    print(f"results: {path}")
