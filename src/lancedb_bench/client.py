@@ -1,34 +1,20 @@
 """HTTP client for the db container's wrapper (server.py).
 
-For goals 2-12 it reads the input vector files, then sends one request to POST /goal/{n}.
-Goal 1 (`db 1 <test.csv> <ground_truth.csv>`) is the ground truth check: every test vector is searched through POST
+For queries 2-12 it reads the input vector files, then sends one request to POST /goal/{n}.
+Query 1 (`db exec 1 <test.csv> <ground_truth.csv>`) is the ground truth check: every test vector is searched through POST
 /search (k = neighbors per query in the ground truth) and compared with the ground truth.
-`run_benchmark` (scripts/bench.py) is the per-setting latency/recall benchmark: it sends each query individually to
-POST /search to record end-to-end client latency alongside DB-internal search latency and appends rows to
-RESULTS_DIR/search.csv.
+`load`, `clean` and `measured` serve `db load`, `db clean` and `db test` (runner.py).
 """
-import json
 import sys
 import time
 
 import httpx
 import numpy as np
 
-from lancedb_bench import results
-from lancedb_bench.config import (
-    DEFAULT_NPROBES,
-    NPROBES_SETTINGS,
-    PASSES,
-    REFINE_FACTOR,
-    SERVER_URL,
-    WARMUP,
-    get_dataset,
-)
-from lancedb_bench.data import read_ground_truth, read_queries, stream_vectors
-from lancedb_bench.metrics import latency_percentiles, recall_at_k
+from lancedb_bench.config import SERVER_URL
+from lancedb_bench.data import read_ground_truth, stream_vectors
 from lancedb_bench.spec import parse_params, to_wire
 
-MAX_RESULTS = 100
 RECALL_TARGET = 0.95
 TIE_TOL = 1e-5  # a returned id outside the ground truth with a distance within this of the k-th one is a tie, not an error
 
@@ -52,18 +38,6 @@ class Client:
         if resp.status_code == 422:
             raise InvalidParameters(detail)
         raise RuntimeError(f"{resp.request.method} {resp.request.url.path} failed ({resp.status_code}): {detail}")
-
-    def health(self) -> dict:
-        return self._check(self.http.get("/health"))
-
-    def info(self) -> dict:
-        return self._check(self.http.get("/info"))
-
-    def datasets(self) -> list[dict]:
-        return self._check(self.http.get("/datasets"))
-
-    def reload(self) -> dict:
-        return self._check(self.http.post("/reload"))
 
     def loaded(self) -> str | None:
         return self._check(self.http.get("/loaded"))["dataset"]
@@ -89,90 +63,15 @@ class Client:
         cores = stats["cpu_ms"] / time_ms if time_ms > 0 else 0.0
         return result, {"time_ms": time_ms, "cpu_ms": stats["cpu_ms"], "cores": cores, "ram_peak_mb": stats["ram_peak_mb"]}
 
-    def search_vector(self, dataset: str | None, vec_bytes: bytes, k: int, nprobes: int) -> dict:
-        """Send one query vector (raw float32 bytes) to POST /search; returns {"ids", "distances", "db_ms"}.
-        `dataset` (optional) makes the server check that this dataset is the loaded one."""
+    def search_vector(self, vec_bytes: bytes, k: int) -> dict:
+        """Send one query vector (raw float32 bytes) to POST /search; returns {"ids", "distances", "db_ms"}."""
         resp = self.http.post(
             "/search",
-            params={**({"dataset": dataset} if dataset else {}), "k": k, "nprobes": nprobes},
+            params={"k": k},
             content=vec_bytes,
             headers={"Content-Type": "application/octet-stream"},
         )
         return self._check(resp)
-
-    def run_benchmark(self, dataset: str, n_queries: int, k: int) -> dict:
-        """Goal 1: warm up, run 3 passes over the first n_queries test queries (one at a time, single-threaded),
-        measure client end-to-end latency and DB-internal latency, compute recall@k, and append to search.csv."""
-        ds = get_dataset(dataset)
-        manifest = json.loads(ds.manifest_path.read_text()) if ds.manifest_path.exists() else {}
-        max_k = min(MAX_RESULTS, manifest.get("neighbors_per_query", MAX_RESULTS))
-        test_queries = manifest.get("queries")
-        if not 1 <= k <= max_k:
-            raise InvalidParameters(f"k must be from 1 to {max_k} for {ds.name}, got {k}")
-        if n_queries < 1 or (test_queries and n_queries > test_queries):
-            raise InvalidParameters(f"n_queries must be from 1 to {test_queries or 'the number of test queries'}, got {n_queries}")
-        if not ds.test_path.exists() or not ds.truth_path.exists():
-            raise RuntimeError(f"missing test.csv or ground_truth.csv in {ds.dir}")
-
-        queries = read_queries(ds.test_path, n_queries)[1]
-        truth = read_ground_truth(ds.truth_path, len(queries))[0]
-        query_payloads = [np.ascontiguousarray(v, dtype=np.float32).tobytes() for v in queries]
-        db_version = self.info().get("lancedb", "unknown")
-
-        rows, lines = [], []
-        db_peak_rss = 0.0
-        for nprobes in NPROBES_SETTINGS:
-            for i in range(WARMUP):
-                self.search_vector(ds.name, query_payloads[i % len(query_payloads)], k, nprobes)
-
-            client_latencies, db_latencies, predicted = [], [], []
-            for p in range(PASSES):
-                for payload in query_payloads:
-                    t0 = time.perf_counter_ns()
-                    res = self.search_vector(ds.name, payload, k, nprobes)
-                    client_latencies.append((time.perf_counter_ns() - t0) / 1e6)
-                    db_latencies.append(float(res["db_ms"]))
-                    if p == 0:
-                        predicted.append(res["ids"])
-
-            db_peak_rss = max(db_peak_rss, float(self.info().get("rss_mb", 0.0)))
-            recall = recall_at_k(predicted, truth, k)
-            c_stats = latency_percentiles(client_latencies)
-            d_stats = latency_percentiles(db_latencies)
-            row = {
-                **results.identity(ds.name, db_version=db_version),
-                "k": k,
-                "setting_name": "nprobes",
-                "setting_value": nprobes,
-                "recall": recall,
-                "p50_ms": c_stats["p50_ms"],
-                "p95_ms": c_stats["p95_ms"],
-                "p99_ms": c_stats["p99_ms"],
-                "db_p50_ms": d_stats["p50_ms"],
-                "db_p95_ms": d_stats["p95_ms"],
-                "db_p99_ms": d_stats["p99_ms"],
-            }
-            rows.append(row)
-            lines.append(
-                f"nprobes={nprobes} recall@{k}={recall} "
-                f"p50={row['p50_ms']} ms p95={row['p95_ms']} ms p99={row['p99_ms']} ms "
-                f"(db p50={row['db_p50_ms']} ms p95={row['db_p95_ms']} ms p99={row['db_p99_ms']} ms)"
-            )
-
-        results.append_rows("search.csv", results.SEARCH_COLUMNS, rows)
-        note = (
-            f"{len(queries)} queries x {PASSES} passes per setting after {WARMUP} warm-up queries, "
-            f"refine_factor={REFINE_FACTOR}; db rss ~{db_peak_rss:.0f} MB; rows appended to search.csv"
-        )
-        if k == 10:
-            reaching = [r for r in rows if r["recall"] >= RECALL_TARGET]
-            note += (
-                f"; headline: p50 {reaching[0]['p50_ms']} ms (db {reaching[0]['db_p50_ms']} ms) "
-                f"at nprobes={reaching[0]['setting_value']} (lowest setting with recall@10 >= {RECALL_TARGET})"
-                if reaching
-                else f"; no setting reaches recall@10 >= {RECALL_TARGET}"
-            )
-        return {"lines": lines, "note": note}
 
     @staticmethod
     def read_ground_truth_inputs(test_path: str, truth_path: str):
@@ -186,10 +85,11 @@ class Client:
         return queries, truth, truth_d
 
     def ground_truth_check(self, queries: np.ndarray, truth: np.ndarray, truth_d: np.ndarray) -> dict:
-        """Goal 1: for EVERY test vector run a kNN search (k = neighbors per query in ground_truth.csv, default
-        nprobes) and compare it with the ground truth. Reports recall@k, exact-match queries, ties and the largest distance
-        error. The IVF_PQ index is approximate, so the check passes when recall@k >= RECALL_TARGET (exact would need the
-        flat scan). Test queries with empty ground-truth distances (zero vectors) are skipped and counted as undefined."""
+        """Goal 1: for EVERY test vector run an exact kNN search (k = neighbors per query in ground_truth.csv; there is no
+        index) and compare it with the ground truth. This checks that the whole dataset was loaded. Reports recall@k,
+        exact-match queries, ties and the largest distance error; passes at recall@k >= RECALL_TARGET (0.95, the agreed
+        threshold; exact search gives ~1.0, the rest are distance ties). Test queries with empty ground-truth distances
+        (zero vectors) are skipped and counted as undefined."""
         k = truth.shape[1]
         has_dist = not np.isnan(truth_d).all()
         t0 = time.perf_counter()
@@ -197,7 +97,7 @@ class Client:
         max_err, failed = 0.0, []
         step = max(1, len(queries) // 10)
         for q, vec in enumerate(queries):
-            res = self.search_vector(None, np.ascontiguousarray(vec, dtype=np.float32).tobytes(), k, DEFAULT_NPROBES)
+            res = self.search_vector(np.ascontiguousarray(vec, dtype=np.float32).tobytes(), k)
             got = np.asarray(res["ids"], dtype=np.int64)
             dist = np.asarray(res["distances"], dtype=np.float64)
             g_ids, g_d = truth[q], truth_d[q]
@@ -223,7 +123,7 @@ class Client:
                    f"max_dist_err={max_err:.1e}, undefined={undefined}")
         passed = checked > 0 and recall >= RECALL_TARGET
         line = f"passed ({summary})" if passed else f"FAILED ({summary}; recall < {RECALL_TARGET}; e.g. query_id {failed[:10]})"
-        note = f"{len(queries)} queries, nprobes={DEFAULT_NPROBES}, refine_factor={REFINE_FACTOR}, {time.perf_counter() - t0:.1f} s"
+        note = f"{len(queries)} queries, exact flat scan (no index), {time.perf_counter() - t0:.1f} s"
         return {"lines": [line], "note": note, "failed": not passed}
 
     def prepare(self, goal: int, params: list):
@@ -233,7 +133,9 @@ class Client:
         if goal == 1:
             queries, truth, truth_d = self.read_ground_truth_inputs(*values)
             return (lambda: self.ground_truth_check(queries, truth, truth_d)), len(queries)
-        n_vectors = next((len(v) for v in values if isinstance(v, np.ndarray)), 1)
+        # throughput counts query vectors: a set (vectors_file) query handles len(set); the single-vector queries and the
+        # pair query (9: one midpoint) count 1, as agreed ("a set.csv query: 5, otherwise 1")
+        n_vectors = 1 if goal == 9 else next((len(v) for v in values if isinstance(v, np.ndarray) and len(v) > 1), 1)
         wire = to_wire(values)
         return (lambda: self._check(self.http.post(f"/goal/{goal}", json={"params": wire}))), n_vectors
 

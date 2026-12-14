@@ -1,11 +1,10 @@
 """DB side: check that the whole setup works, per dataset, directly against the database in the db container:
 
-  docker compose run --rm populate python scripts/check_setup.py        (dataset from $DATASET, or --dataset all)
+  podman compose run --rm db python scripts/check_setup.py --dataset cohere   (after `db load cohere`)
 
-Verifies, in order: the dataset files exist; the table matches the manifest (row count, dimension); the vector index
-exists, covers all rows and uses the metric from config.DATASETS; exact search reproduces the ground truth (this
-catches a wrong metric or id mapping; pass --all-queries to verify the whole test set); approximate search works;
-and active goals 2-12 give sensible answers (using the first test vectors as inputs).
+Verifies, in order: the dataset files exist; the table matches the manifest (row count, dimension); there is no index
+(the agreed rule: LanceDB runs without one, every search is an exact flat scan); the search reproduces the ground truth (this
+catches a wrong metric or id mapping; pass --all-queries to verify the whole test set); and active goals 2-12 give sensible answers (using the first test vectors as inputs).
 Exit code is 1 if anything FAILs.
 """
 import argparse
@@ -51,47 +50,33 @@ def check(db, ds, n_queries: int | None) -> bool:
     manifest = json.loads(ds.manifest_path.read_text())
 
     if ds.table not in list(db.list_tables().tables):
-        return report("FAIL", "table", "not in the database: run `docker compose run --rm populate`")
+        return report("FAIL", "table", "not in the database: run `db load <dataset>`")
     if loaded_dataset() != ds.name:
-        return report("FAIL", "table", f"the table holds {loaded_dataset() or 'no dataset'}, not {ds.name}: run `db load {ds.name}` or populate it first")
+        return report("FAIL", "table", f"the table holds {loaded_dataset() or 'no dataset'}, not {ds.name}: run `db load {ds.name}` first")
     ctx = Context.open(db, ds)
     ok &= report(*(("PASS", "rows", str(ctx.rows)) if ctx.rows == manifest["train_rows"] else ("FAIL", "rows", f"table has {ctx.rows}, manifest says {manifest['train_rows']}")))
     ok &= report(*(("PASS", "dimension", str(ctx.dim)) if ctx.dim == manifest["dimension"] else ("FAIL", "dimension", f"table has {ctx.dim}, manifest says {manifest['dimension']}")))
 
     indexes = ctx.table.list_indices()
-    vector_index = next((i for i in indexes if list(i.columns) == ["vector"]), None)
-    if vector_index is None:
-        report("WARN", "vector index", "none: searches are brute force; run populate")
-    else:
-        metric = ((vector_index.index_details or {}).get("metric_type") or "").lower()
-        detail = f"{vector_index.index_type}, {vector_index.size_bytes / 1048576:.1f} MB, metric {metric}"
-        if vector_index.num_unindexed_rows:
-            report("WARN", "vector index", f"{detail}; {vector_index.num_unindexed_rows} rows not indexed yet")
-        elif metric != ds.metric:
-            ok &= report("FAIL", "vector index metric", f"{detail}, but config.DATASETS says {ds.metric}")
-        else:
-            report("PASS", "vector index", detail)
+    ok &= report(*(("PASS", "no index", "exact flat scan") if not indexes else ("FAIL", "no index", f"found {[i.name for i in indexes]}: the agreed rule is no index")))
 
     n = manifest["queries"] if n_queries is None else min(n_queries, manifest["queries"])
     queries = read_queries(ds.test_path, n)[1]
     truth, truth_dists = read_ground_truth(ds.truth_path, n)
-    k = min(10, ctx.max_k)
+    k = 10
     recalls, diffs = [], []
     for q in range(n):
-        res = search(ctx, queries[q], k, exact=True)
+        res = search(ctx, queries[q], k)
         recalls.append(len(set(res["id"].to_pylist()) & set(truth[q, :k].tolist())) / k)
         have = ~np.isnan(truth_dists[q, :k])
         if have.any():
             diffs.append(np.abs(np.array(res["_distance"].to_pylist())[have] - truth_dists[q, :k][have]).max())
     if np.mean(recalls) >= EXACT_RECALL_MIN:
-        report("PASS", f"exact search vs ground truth ({n} queries)", f"recall@{k} = {np.mean(recalls):.4f}")
+        report("PASS", f"search vs ground truth ({n} queries)", f"recall@{k} = {np.mean(recalls):.4f}")
     else:
-        ok &= report("FAIL", f"exact search vs ground truth ({n} queries)",
+        ok &= report("FAIL", f"search vs ground truth ({n} queries)",
                      f"recall@{k} = {np.mean(recalls):.4f}: wrong metric ({ds.metric}) or ids not matching row positions?")
     report("INFO", "distance values", f"max |db - ground truth| = {max(diffs):.2e}" if diffs else "ground truth has no distances")
-
-    approx = [len(set(search(ctx, queries[q], k)["id"].to_pylist()) & set(truth[q, :k].tolist())) / k for q in range(n)]
-    ok &= report("PASS" if np.mean(approx) > 0 or vector_index is None else "FAIL", "approximate search", f"recall@{k} = {np.mean(approx):.4f}")
 
     # Smoke-test the DB-side goals 2-12 with test vectors as inputs
     q1, q5 = queries[:1].astype(np.float64), queries[:min(5, n)].astype(np.float64)
@@ -110,7 +95,7 @@ def check(db, ds, n_queries: int | None) -> bool:
     ok &= report(*(("PASS", "goal 4 (kNN of a set in total)", f"{len(lines_4)} unique vectors") if len(lines_4) == 5 and len(set(lines_4)) == 5 else ("FAIL", "goal 4", f"got {len(lines_4)} lines, {len(set(lines_4))} unique")))
 
     # radius = distance of the 10th exact neighbor of query 0 (a sphere then holds about 10 vectors)
-    radius = float(search(ctx, queries[0], 10, exact=True)["_distance"].to_pylist()[-1])
+    radius = float(search(ctx, queries[0], 10)["_distance"].to_pylist()[-1])
     lines_5 = goal_5(ctx, q1, radius)["lines"]
     ok &= report(*(("PASS", "goal 5 (sphere)", f"{len(lines_5)} vectors within {radius:.4f}") if len(lines_5) >= 10 else ("FAIL", "goal 5", f"got {len(lines_5)} < 10 vectors")))
 

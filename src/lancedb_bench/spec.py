@@ -1,4 +1,4 @@
-"""The goals of the class baseline (section 8) and their parameters: shared by the CLI, the client and the server.
+"""The queries 1-12 of the agreed common list and their parameters: shared by the CLI, the client and the server.
 
 The query set and its parameters follow the agreed common list (queries 1-12). Input vectors are passed as text files
 (one vector per line, comma-separated numbers); the client reads them and sends the numbers to the server, so every
@@ -124,12 +124,6 @@ GOALS = {
          [("vectors_file", vectors_file), ("k", positive_int)]),
 }
 
-UNAVAILABLE_GOALS = {
-    13: "not in the agreed query list (removed)",
-    14: "not in the agreed query list (removed)",
-    17: "not in the agreed query list (removed)",
-}
-
 _KIND_LABEL = {
     vector_file: "a file with exactly one vector",
     vectors_file: "a file with vectors, one per line",
@@ -151,8 +145,6 @@ USAGE = (
 
 def parse_params(goal: int, raw: list) -> list:
     """Convert the raw parameters of a goal to their types (reading input files). Raises ValueError with a message."""
-    if goal in UNAVAILABLE_GOALS:
-        raise ValueError(f"goal {goal} is unavailable: {UNAVAILABLE_GOALS[goal]}")
     if goal not in GOALS:
         raise ValueError(f"goal {goal} does not exist (active goals: {', '.join(map(str, GOALS))})")
     params = GOALS[goal][1]

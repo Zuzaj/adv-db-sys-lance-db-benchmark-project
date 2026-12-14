@@ -1,23 +1,13 @@
-"""DDL for LanceDB (Common Baseline section 5): one file with two marked parts.
+"""DDL for LanceDB, in two marked parts used by scripts/load.py (`db load`):
 
-  Part 1 (schema, run before loading):  define the Arrow schema (id: int64, vector: fixed_size_list<float32>[dim])
-                                        and drop/recreate an empty table.
-  Part 2 (index, run after loading):    build IVF_PQ on `vector` and BTree on `id`, then optimize & clean old versions.
-
-Standalone usage:
-  python scripts/ddl.py --part schema --dataset cohere-small-100k
-  python scripts/ddl.py --part index  --dataset cohere-small-100k [--partitions N] [--sub-vectors M]
+  Part 1 (schema, before loading):  the Arrow schema (id: int64, vector: fixed_size_list<float32>[dim]) and an empty table.
+  Part 2 (after loading):           no index (exact flat scan, see below); compact the table and clean old versions.
 """
-import argparse
-import json
 import time
 from datetime import timedelta
 
-import lancedb
 import pyarrow as pa
-from lancedb.index import BTree, IvfPq
 
-from lancedb_bench.config import DB_URI, add_dataset_arg, index_params, select_datasets
 from lancedb_bench.metrics import dir_size_mb
 
 
@@ -39,66 +29,24 @@ def create_schema(db, ds, dim: int):
 
 
 # ==============================================================================
-# PART 2: INDEXES (run after loading)
+# PART 2: AFTER LOADING (no index)
 # ==============================================================================
+# Agreed indexing rule: a technology that can run its queries without an index runs all of them without one. LanceDB
+# searches an unindexed table by an exact flat scan, so there is NO vector index (and no scalar index) here: every query
+# returns the exact answer and is checked directly against the ground truth. Part 2 only compacts the table and drops old
+# versions so the on-disk size is the live size.
 
-def create_indexes(db, ds, partitions: int | None = None, sub_vectors: int | None = None) -> tuple[float, str, float]:
-    """Build IVF_PQ on `vector` and BTree on `id`, then optimize and drop old table versions.
-    Returns (index_s, index_type, index_mb)."""
+def finalize_table(db, ds) -> tuple[float, str, float]:
+    """Compact the loaded table and drop old versions. Returns (seconds, index_type, index_mb) = (.., "none", 0.0)."""
     table = db.open_table(ds.table)
-    n, dim = table.count_rows(), table.schema.field("vector").type.list_size
-    default_partitions, default_sub_vectors = index_params(ds.name, n, dim)
-    partitions, sub_vectors = partitions or default_partitions, sub_vectors or default_sub_vectors
-    if dim % sub_vectors:
-        raise SystemExit(f"num_sub_vectors={sub_vectors} must divide dim={dim}")
-
     start = time.perf_counter()
-    print(f"{ds.name}: {n} rows, dim {dim}, metric {ds.metric}; table size before index {dir_size_mb(ds.table_dir):.0f} MB")
-    t0 = time.perf_counter()
-    table.create_index(
-        "vector",
-        config=IvfPq(distance_type=ds.metric, num_partitions=partitions, num_sub_vectors=sub_vectors),
-        replace=True,
-    )
-    print(f"  IVF_PQ built in {time.perf_counter() - t0:.1f}s (partitions={partitions}, sub_vectors={sub_vectors})")
-    t0 = time.perf_counter()
-    table.create_index("id", config=BTree(), replace=True)
-    print(f"  BTree on id built in {time.perf_counter() - t0:.1f}s")
-
+    print(f"{ds.name}: {table.count_rows()} rows, dim {table.schema.field('vector').type.list_size}, metric {ds.metric}; "
+          f"table size before optimize {dir_size_mb(ds.table_dir):.0f} MB; no index is created (exact flat scan)")
     table.optimize(cleanup_older_than=timedelta(0))  # drops old versions so disk size is the live size
     seconds = time.perf_counter() - start
-    indices = table.list_indices()
-    index_mb = round(sum(i.size_bytes for i in indices) / (1024 * 1024), 2)
-    index_type = f"IVF_PQ(p={partitions},pq={sub_vectors})"
-    print(f"  table size after optimize: {dir_size_mb(ds.table_dir):.0f} MB (indexes {index_mb} MB); took {seconds:.1f}s")
-    for i in indices:
-        print(f"  index {i.name}: {i.index_type}, {i.size_bytes / 1048576:.1f} MB, indexed rows {i.num_indexed_rows}")
-    print("  the running server keeps old table handles until POST /reload (populate.py calls it)")
-    return seconds, index_type, index_mb
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--part", choices=["schema", "index"], required=True, help="DDL part to execute")
-    add_dataset_arg(parser)
-    parser.add_argument("--dim", type=int, help="vector dimension for --part schema (default: read from manifest.json)")
-    parser.add_argument("--partitions", type=int, help="IVF partitions for --part index")
-    parser.add_argument("--sub-vectors", type=int, help="PQ sub-vectors for --part index")
-    args = parser.parse_args()
-
-    db = lancedb.connect(DB_URI)
-    for ds in select_datasets(args.dataset):
-        if args.part == "schema":
-            dim = args.dim
-            if dim is None:
-                if not ds.manifest_path.exists():
-                    raise SystemExit(f"{ds.manifest_path} not found: pass --dim explicitly")
-                dim = json.loads(ds.manifest_path.read_text())["dimension"]
-            create_schema(db, ds, dim)
-            print(f"{ds.name}: recreated empty table {ds.table} (dim={dim})")
-        else:
-            create_indexes(db, ds, args.partitions, args.sub_vectors)
-
-
-if __name__ == "__main__":
-    main()
+    leftover = table.list_indices()
+    if leftover:
+        raise SystemExit(f"unexpected indexes on {ds.table}: {[i.name for i in leftover]}")
+    print(f"  table size after optimize: {dir_size_mb(ds.table_dir):.0f} MB; took {seconds:.1f}s")
+    print("  the running server keeps old table handles until POST /reload (the server forgets its handle after `db load`)")
+    return seconds, "none", 0.0

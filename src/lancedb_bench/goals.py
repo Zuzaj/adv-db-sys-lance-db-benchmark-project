@@ -3,21 +3,14 @@
 Every goal returns {"lines": [...], "note": "..."}: `lines` are the result (printed to stdout by the CLI, one vector
 per line as comma-separated numbers, nearest first, unless the goal says otherwise), `note` is extra information for stderr.
 Bad parameters raise InvalidParameters (CLI exit code 2); a missing precondition raises NotReady (exit code 1).
-Goal 1 (ground truth check) is orchestrated by the client over POST /search; the old per-setting benchmark
-(`Client.run_benchmark`, scripts/bench.py) records client end-to-end and DB-internal latency.
+Goal 1 (ground truth check) is orchestrated by the client over POST /search.
 """
-import json
 import statistics
-import time
 from dataclasses import dataclass
 
 import numpy as np
 
-from lancedb_bench.config import DEFAULT_NPROBES, PASSES, REFINE_FACTOR, WARMUP, Dataset
-from lancedb_bench.metrics import recall_at_k
-
-MAX_RESULTS = 100  # a goal returns at most 100 results
-RECALL_TARGET = 0.95  # recall@10 every index has to reach at some setting (baseline section 3)
+from lancedb_bench.config import Dataset
 
 
 class InvalidParameters(ValueError):
@@ -34,74 +27,18 @@ class Context:
     table: object
     rows: int
     dim: int
-    max_k: int  # not more than the true neighbors per query of the dataset, and not more than 100
-    test_queries: int | None  # None: unknown (no manifest)
 
     @classmethod
     def open(cls, db, ds: Dataset) -> "Context":
         table = db.open_table(ds.table)
-        manifest = json.loads(ds.manifest_path.read_text()) if ds.manifest_path.exists() else {}
-        return cls(
-            ds,
-            table,
-            table.count_rows(),
-            table.schema.field("vector").type.list_size,
-            min(MAX_RESULTS, manifest.get("neighbors_per_query", MAX_RESULTS)),
-            manifest.get("queries"),
-        )
-
-    def check_id(self, row_id: int, name: str = "id") -> None:
-        if not 0 <= row_id < self.rows:
-            raise InvalidParameters(f"{name} must be from 0 to {self.rows - 1} for {self.ds.name}, got {row_id}")
-
-    def check_ids(self, ids: list[int]) -> None:
-        if not ids:
-            raise InvalidParameters("ids list must not be empty")
-        for row_id in ids:
-            self.check_id(row_id)
-
-    def check_k(self, k: int) -> None:
-        if not 1 <= k <= self.max_k:
-            raise InvalidParameters(f"k must be from 1 to {self.max_k} for {self.ds.name}, got {k}")
+        return cls(ds, table, table.count_rows(), table.schema.field("vector").type.list_size)
 
 
-def check_radius(radius: float, name: str = "radius") -> None:
-    if not 0 <= radius <= 2:
-        raise InvalidParameters(f"{name} is a cosine distance from 0 to 2, got {radius}")
-
-
-def fetch_vector(ctx: Context, row_id: int) -> np.ndarray:
-    ctx.check_id(row_id)
-    rows = ctx.table.search().where(f"id = {row_id}").select(["vector"]).limit(1).to_arrow()
-    return np.array(rows["vector"][0].as_py(), dtype=np.float32)
-
-
-def fetch_vectors(ctx: Context, ids: list[int]) -> dict[int, np.ndarray]:
-    """Fetch multiple stored vectors by id in one lookup."""
-    ctx.check_ids(ids)
-    unique_ids = list(dict.fromkeys(ids))
-    id_list = ", ".join(str(i) for i in unique_ids)
-    rows = ctx.table.search().where(f"id IN ({id_list})").select(["id", "vector"]).limit(len(unique_ids)).to_arrow()
-    return {
-        int(i): np.array(v, dtype=np.float32)
-        for i, v in zip(rows["id"].to_pylist(), rows["vector"].to_pylist())
-    }
-
-
-def search(
-    ctx: Context,
-    vec: np.ndarray,
-    k: int,
-    nprobes: int = DEFAULT_NPROBES,
-    where: str | None = None,
-    exact: bool = False,
-):
-    """One KNN search returning an Arrow table of (id, _distance). `_distance` is selected explicitly because LanceDB
-    adds it anyway (and warns on every call if it is not selected)."""
-    q = ctx.table.search(vec).distance_type(ctx.ds.metric).limit(k).select(["id", "_distance"])
-    if where:
-        q = q.where(where, prefilter=True)
-    q = q.bypass_vector_index() if exact else q.nprobes(nprobes).refine_factor(REFINE_FACTOR)
+def search(ctx: Context, vec: np.ndarray, k: int):
+    """One exact KNN search returning an Arrow table of (id, _distance). There is no vector index, so LanceDB scans the
+    whole table; `bypass_vector_index()` makes that explicit. `_distance` is selected explicitly because LanceDB adds it
+    anyway (and warns on every call if it is not selected)."""
+    q = ctx.table.search(vec).distance_type(ctx.ds.metric).bypass_vector_index().limit(k).select(["id", "_distance"])
     return q.to_arrow()
 
 
@@ -110,8 +47,7 @@ def range_search_all(
 ) -> list[tuple[int, float]]:
     """All vectors with cosine distance in [lower, upper] (exact, sorted by distance).
 
-    Flat scan: `bypass_vector_index()` + `distance_range`. The IVF_PQ index is approximate (unprobed partitions, PQ
-    distances), which would make a count or a statistic depend on nprobes. Used with the index, `distance_range` also
+    Flat scan: `bypass_vector_index()` + `distance_range` (exact; there is no index). With an IVF_PQ index `distance_range`
     returned far too few rows in LanceDB 0.40.0 (1 instead of 43 on glove-200). `distance_range` is half-open
     [lower, upper), so the upper bound is nudged and the result is post-filtered to be inclusive."""
     kwargs = {"upper_bound": upper + 1e-6}
@@ -126,17 +62,6 @@ def range_search_all(
         for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist())
         if d <= upper and (lower is None or d >= lower)
     ]
-
-
-def neighbors_of(ctx: Context, row_id: int, k: int, where: str | None = None) -> tuple[list[int], list[float]]:
-    """k nearest neighbors of a stored vector without the vector itself (ask for k + 1)."""
-    res = search(ctx, fetch_vector(ctx, row_id), k + 1, where=where)
-    pairs = [(int(i), float(d)) for i, d in zip(res["id"].to_pylist(), res["_distance"].to_pylist()) if i != row_id]
-    return [p[0] for p in pairs[:k]], [p[1] for p in pairs[:k]]
-
-
-def as_lines(ids: list[int], dists: list[float]) -> list[str]:
-    return [f"{i} {d:.6f}" for i, d in zip(ids, dists)]
 
 
 # Goal 1 (`db 1 <test.csv> <ground_truth.csv>`) is client-driven in client.py (`Client.ground_truth_check`) via /search.
@@ -300,30 +225,6 @@ def goal_12(ctx: Context, vectors: np.ndarray, k: int) -> dict:
         if hits[k - 1][1] > best_dist:
             best, best_dist = n, hits[k - 1][1]
     return {"lines": [fmt_vector(vectors[best])]}
-
-
-def run_setting(
-    ctx: Context,
-    queries: np.ndarray,
-    truth: np.ndarray,
-    k: int,
-    nprobes: int,
-    warmup: int = WARMUP,
-    passes: int = PASSES,
-) -> tuple[float, list[float]]:
-    """In-process search helper (used by populate.py's quick recall check).
-    Returns (recall@k from the first pass, all latencies in ms)."""
-    for vec in queries[:warmup]:
-        search(ctx, vec, k, nprobes)
-    latencies, predicted = [], []
-    for p in range(passes):
-        for vec in queries:
-            t0 = time.perf_counter_ns()
-            res = search(ctx, vec, k, nprobes)
-            latencies.append((time.perf_counter_ns() - t0) / 1e6)
-            if p == 0:
-                predicted.append(res["id"].to_pylist())
-    return recall_at_k(predicted, truth, k), latencies
 
 
 GOAL_FUNCTIONS = {

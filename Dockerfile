@@ -23,8 +23,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 ENV PATH="/workspace/.venv/bin:$PATH"
 
-# One thread per numeric library so the engine's own thread pool is the only parallelism
-ENV OMP_NUM_THREADS=1
 ENV DATA_DIR=/data
 ENV DB_URI=/db
 ENV RESULTS_DIR=/results

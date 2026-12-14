@@ -1,7 +1,7 @@
 """Resource meter of the db container for `db test` (used by the server: POST /measure/start and /measure/stop).
 
 CPU time [ms]: CPU used by the whole db container during the step, summed over all cores, from the container's cgroup
-               (`cpu.stat` usage_usec, the counter `docker stats` shows). Outside a cgroup (native run) the CPU time of the
+               (`cpu.stat` usage_usec, the counter `podman stats` shows). Outside a cgroup (native run) the CPU time of the
                server process and its finished children is used instead.
 RAM peak [MB]: highest memory use sampled every 50 ms during the step: the container's `memory.current` (private memory plus
                the cache that holds data), or the summed RSS of the server process tree outside a cgroup. Memory reserved

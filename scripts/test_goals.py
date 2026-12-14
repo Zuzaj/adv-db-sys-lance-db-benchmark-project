@@ -1,11 +1,11 @@
-"""Self-contained E2E validation script for the LanceDB benchmark (all active goals, DDL, populate, check_setup, CSV schemas).
+"""Self-contained E2E test of the `db` CLI (load, exec 1-12, clean, test), the load script and check_setup.
 
 Creates a tiny synthetic dataset (512 float32 vectors x 16 dims, 20 test queries, exact cosine ground truth) in an
 isolated temporary directory so ./data, ./db, and ./results are never touched. Runs:
-  1. scripts/populate.py (DDL schema -> 50k-batch ingest -> IVF_PQ + BTree -> build.csv)
+  1. scripts/load.py (DDL schema -> 50k-batch ingest -> compaction, no index)
   2. scripts/check_setup.py --all-queries
-  3. Live uvicorn server + `python -m lancedb_bench.cli` for Goals 1-12 (vector files as input, checked against NumPy) and exit-code-2 error cases,
-     plus scripts/bench.py (latency/recall benchmark -> search.csv)
+  3. Live uvicorn server + `python -m lancedb_bench.cli` for queries 1-12 (vector files as input, checked against NumPy) and exit-code-2 error cases
+  4. db clean, db load, db exec on an empty database, db test (results CSV)
 
 Usage:
   uv run python scripts/test_goals.py
@@ -22,8 +22,6 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-
-from lancedb_bench.results import BUILD_COLUMNS, SEARCH_COLUMNS
 
 DATASET = "cohere-small-100k"  # uses a registered baseline name inside the isolated temp DATA_DIR
 N_TRAIN = 512
@@ -116,23 +114,12 @@ def main() -> None:
             "RESULTS_DIR": str(results_dir),
             "DATASET": DATASET,
             "SERVER_URL": server_url,
-            "NPROBES_SETTINGS": "2,4,8",
-            "NPROBES": "4",
-            "REFINE_FACTOR": "5",
         }
 
-        print("[1/5] Testing populate.py (DDL schema + ingest + index + build.csv)...")
-        run_cmd([sys.executable, "scripts/populate.py", "--dataset", DATASET, "--partitions", "4", "--sub-vectors", "4"], env)
-        with open(results_dir / "build.csv", newline="") as fh:
-            reader = csv.DictReader(fh)
-            assert reader.fieldnames == BUILD_COLUMNS, f"bad build.csv header: {reader.fieldnames}"
-            rows = list(reader)
-            assert len(rows) == 1
-            r = rows[0]
-            assert float(r["ingest_s"]) > 0 and float(r["index_s"]) > 0
-            assert r["index_type"] == "IVF_PQ(p=4,pq=4)"
-            assert float(r["db_mb"]) > 0 and float(r["index_mb"]) > 0 and float(r["peak_mem_mb"]) > 0
-        print("  PASS: populate.py and 14-column build.csv")
+        print("[1/5] Testing scripts/load.py (DDL schema + ingest + compaction, no index)...")
+        run_cmd([sys.executable, "scripts/load.py", "--dataset", DATASET], env)
+        assert (db_dir / "vectors.lance").exists() and (db_dir / "loaded_dataset.txt").read_text() == DATASET
+        print("  PASS: scripts/load.py")
 
         print("[2/5] Testing check_setup.py --all-queries...")
         run_cmd([sys.executable, "scripts/check_setup.py", "--dataset", DATASET, "--all-queries"], env)
@@ -179,27 +166,15 @@ def main() -> None:
                 sd = np.sort(dists)
                 return float((sd[n - 1] + sd[n]) / 2)
 
-            # Per-setting latency benchmark (scripts/bench.py -> search.csv)
-            out_b = run_cmd([sys.executable, "scripts/bench.py", "--n-queries", "20", "-k", "10"], env)
-            with open(results_dir / "search.csv", newline="") as fh:
-                reader = csv.DictReader(fh)
-                assert reader.fieldnames == SEARCH_COLUMNS, f"bad search.csv header: {reader.fieldnames}"
-                srows = list(reader)
-                assert len(srows) == 3, out_b.stdout
-                for sr in srows:
-                    assert float(sr["recall"]) > 0
-                    assert float(sr["p50_ms"]) >= float(sr["db_p50_ms"]) > 0
-            print("  PASS: scripts/bench.py (per-query client+DB timing & 14-column search.csv)")
-
             # Goal 1: ground truth check
             out1 = run_cmd(cli + ["exec", "1", str(data_dir / DATASET / "test.csv"), str(data_dir / DATASET / "ground_truth.csv")], env)
-            assert out1.stdout.startswith("passed ("), out1.stdout
+            assert out1.stdout.startswith("passed (20/20 queries match exactly"), out1.stdout  # exact search
             print(f"  PASS: Goal 1 ({out1.stdout.strip()})")
 
             # Goal 2: kNN of one vector
             d0 = exact(test[:1])[0]
             got2 = as_ids(out_vectors(["2", f1, "5"]))
-            assert len(got2) == 5 and len(set(got2) & set(np.argsort(d0)[:5].tolist())) >= 4, got2
+            assert got2 == np.argsort(d0, kind="stable")[:5].tolist(), got2  # exact search
             print("  PASS: Goal 2")
 
             # Goal 3: kNN per vector, with one k and with a list of k
@@ -212,7 +187,7 @@ def main() -> None:
             d5 = exact(test[1:6])
             got4 = as_ids(out_vectors(["4", f5, "5"]))
             expected4 = np.argsort(d5.min(axis=0))[:5].tolist()
-            assert len(got4) == 5 and len(set(got4) & set(expected4)) >= 4, (got4, expected4)
+            assert got4 == expected4, (got4, expected4)
             print("  PASS: Goal 4")
 
             # Goal 5: sphere (exact flat scan)
@@ -255,7 +230,7 @@ def main() -> None:
             assert np.allclose(got10, train[10:15], atol=1e-5)
             print("  PASS: Goal 10")
 
-            # Goal 11: reverse kNN: result vectors are among the m nearest of V and have V in their k nearest
+            # Goal 11: reverse kNN: result vectors are among the m nearest of V and have V in their k nearest (exact)
             k11, m11 = 10, 60
             got11 = as_ids(out_vectors(["11", str(k11), f1, str(m11)]))
             cand = set(np.argsort(d0)[:m11].tolist())
@@ -263,7 +238,7 @@ def main() -> None:
             dtrain = 1.0 - train_u @ train_u.T
             for x in got11:  # fewer than k other vectors strictly closer to x than V is (small tolerance for PQ/float32)
                 closer = int((np.delete(dtrain[x], x) < d0[x] - 1e-5).sum())
-                assert closer < k11 + 2, (x, closer)
+                assert closer < k11, (x, closer)
             print(f"  PASS: Goal 11 ({len(got11)} reverse neighbors)")
 
             # Goal 12: the input vector with the largest distance to its k-th neighbor
@@ -325,7 +300,7 @@ def main() -> None:
             assert all(r["status"] == "ok" for r in trows), trows
             assert all(float(r["time_ms"]) > 0 and float(r["cpu_ms"]) >= 0 and float(r["ram_peak_mb"]) > 0 for r in trows)
             thr = {r["query"]: float(r["throughput"]) * float(r["time_ms"]) / 1000 for r in trows if r["step"] == "exec"}
-            assert round(thr["1"]) == N_TEST and round(thr["3"]) == 5 and round(thr["2"]) == 1 and round(thr["9"]) == 2, thr
+            assert round(thr["1"]) == N_TEST and round(thr["3"]) == 5 and round(thr["2"]) == 1 and round(thr["9"]) == 1, thr  # pair counts 1 ("a set.csv query: 5, otherwise 1")
             assert round(float(trows[0]["throughput"]) * float(trows[0]["time_ms"]) / 1000) == N_TRAIN
             assert not list(db_dir.glob("*.lance")), "db test did not clean"
             print(f"  PASS: clean, load, exec on empty db (exit 1), db test -> {csv_paths[0].name}")

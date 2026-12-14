@@ -3,7 +3,7 @@
   <dest>/<dataset>/{train.csv, test.csv, ground_truth.csv, manifest.json}
 
 Files that already exist are not downloaded again. Prints file size and SHA-256 checksum for every file.
-Run via `docker compose run --rm download` or on the host with `uv run python scripts/download.py`.
+Run via `podman compose --profile download run --rm download` or on the host with `uv run python scripts/download.py`.
 On the test server the files are already in its filesystem, so this step is only needed elsewhere.
 """
 import argparse

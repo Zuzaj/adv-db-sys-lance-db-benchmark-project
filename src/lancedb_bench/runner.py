@@ -13,7 +13,7 @@ Measures (CPU time and RAM peak come from the db container, see measure.py):
   cpu_ms         CPU time used by the db container during the step, summed over all cores
   cores          cpu_ms / time_ms: average number of busy cores
   ram_peak_mb    peak memory of the db container during the step
-  throughput     query vectors handled per second (Q1: all test vectors, a file with n vectors: n, otherwise 1);
+  throughput     query vectors handled per second (Q1: all test vectors, a set.csv query: its 5 vectors, otherwise 1);
                  for load: rows loaded per second
 """
 import csv

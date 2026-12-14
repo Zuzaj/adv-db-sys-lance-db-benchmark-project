@@ -1,0 +1,77 @@
+name: lancedb-bench
+
+# Podman only. Run from the repository root:
+#   podman compose build
+#   podman compose up -d db
+#   podman compose run --rm benchmark db load cohere
+#   podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/vector.csv 10
+#   podman compose run --rm benchmark db test cohere
+#   podman compose run --rm benchmark db clean
+#   podman compose run --rm download                       # only where the datasets are not on disk yet (needs DATASET)
+#
+# Two containers, as agreed in class (also for embedded databases):
+#   db         LanceDB (embedded) behind a stateless FastAPI wrapper: loads the dataset, runs the queries, and reports
+#              the CPU time and peak RAM of the container (cgroup) for `db test`.
+#   benchmark  The client: the `db load | exec | clean | test` CLI. It reads the input files and the test plan, sends
+#              requests over HTTP and times them. No database engine inside (`lancedb` is not installed).
+#
+# DATA_HOST is the folder with the datasets: <dataset>/{train.csv, test.csv, ground_truth.csv, test_plan.txt, inputs/}.
+# On the benchmark server: `export DATA_HOST=~/ADB`. No CPU or memory limits are set: the server has 64 GB RAM, ~100 GB
+# disk and many cores, so nothing is capped where it is not needed. `label=disable` lets rootless Podman on an SELinux
+# host read the bind-mounted folders.
+# Set COMPOSE_PROJECT_NAME to your own name on the shared server (e.g. `export COMPOSE_PROJECT_NAME=lancedb07`).
+
+x-common: &common
+  security_opt:
+    - label=disable
+  environment:
+    - SERVER_URL=http://db:8000
+
+services:
+  db:
+    <<: *common
+    image: localhost/lancedb-bench-db
+    build:
+      context: .
+      args:
+        ROLE: db
+    command: uvicorn lancedb_bench.server:app --host 0.0.0.0 --port 8000 --workers 1
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ${DATA_HOST:-./data}:/data:ro   # datasets
+      - ./db:/db                        # LanceDB directory
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  benchmark:
+    <<: *common
+    image: localhost/lancedb-bench-client
+    build:
+      context: .
+      args:
+        ROLE: client
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ${DATA_HOST:-./data}:/data:ro                       # datasets, test plans and shared inputs
+      - ${DATA_HOST:-./data}:/workspace/data:ro             # so paths like data/<dataset>/test.csv resolve
+      - ./queries:/workspace/queries:ro                     # our generated inputs: queries/<dataset>/vector.csv
+      - ./results:/results                                  # db test writes results/test_<dataset>_<time>.csv
+    command: db help
+
+  download:
+    <<: *common
+    image: localhost/lancedb-bench-client
+    profiles: ["download"]
+    environment:
+      - DATASET
+      - HF_REPO
+    volumes:
+      - ${DATA_HOST:-./data}:/data
+    command: python scripts/download.py
