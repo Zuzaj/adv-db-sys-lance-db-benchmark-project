@@ -126,7 +126,9 @@ Measures per step: **time** [ms] on the client clock around the query only (inpu
 **CPU time** [ms] of the db container over all cores (cgroup `cpu.stat`; outside a container, the CPU time of the server process
 tree); **cores** = CPU time / time; **RAM peak** [MB] of the db container (cgroup `memory.current` sampled every 50 ms); **throughput**
 [1/s] = query vectors handled per second (Q1: all test vectors, a `set.csv` query: its 5 vectors, otherwise 1; load: rows per second).
-Columns: `timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status`. The measures are a first version and
+Columns: `timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status,result`. `result` says how much the query returned
+(`22 vectors`, `counts 22,16,16,21,16; 91 vectors`, `5 stat lines`, or the `passed (...)` line of query 1) without storing the output, so you can check that the
+parameters make sense (0 vectors or a huge count is a sign to change them). The measures are a first version and
 may change after the next class meeting.
 
 ### Queries

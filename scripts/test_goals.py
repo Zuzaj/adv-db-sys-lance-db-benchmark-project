@@ -302,6 +302,9 @@ def main() -> None:
             thr = {r["query"]: float(r["throughput"]) * float(r["time_ms"]) / 1000 for r in trows if r["step"] == "exec"}
             assert round(thr["1"]) == N_TEST and round(thr["3"]) == 5 and round(thr["2"]) == 1 and round(thr["9"]) == 1, thr  # pair counts 1 ("a set.csv query: 5, otherwise 1")
             assert round(float(trows[0]["throughput"]) * float(trows[0]["time_ms"]) / 1000) == N_TRAIN
+            res = {r["query"]: r["result"] for r in trows if r["step"] == "exec"}
+            assert res["2"] == "5 vectors" and res["1"].startswith("passed") and res["3"] == "25 vectors" and res["9"] == "1 vector", res  # result column: what came back
+            assert all(res[q] for q in res), res
             assert not list(db_dir.glob("*.lance")), "db test did not clean"
             print(f"  PASS: clean, load, exec on empty db (exit 1), db test -> {csv_paths[0].name}")
         except Exception:

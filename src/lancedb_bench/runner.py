@@ -6,7 +6,8 @@
 
 The test plan is `<dataset folder>/test_plan.txt`, shared by all teams: one query per line, written exactly as the parameters
 of `db exec` (query number, then its parameters); paths are relative to the dataset folder; `#` starts a comment.
-Only the performance is reported: a summary table on stdout and a CSV file in RESULTS_DIR.
+Only the performance is reported: a summary table on stdout and a CSV file in RESULTS_DIR. The query output itself is not
+printed or stored, but the `result` column says how much came back (e.g. "22 vectors"), to check that the parameters make sense.
 
 Measures (CPU time and RAM peak come from the db container, see measure.py):
   time_ms        latency on the client clock around the query only (input files are read before the timer starts)
@@ -25,7 +26,7 @@ from lancedb_bench.config import RESULTS_DIR, Dataset
 from lancedb_bench.spec import GOALS
 
 PLAN_FILE = "test_plan.txt"
-COLUMNS = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "ram_peak_mb", "throughput", "status"]
+COLUMNS = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "ram_peak_mb", "throughput", "status", "result"]
 
 
 def resolve_path(token: str, bases: list[Path]) -> str:
@@ -53,11 +54,24 @@ def read_plan(plan: Path, ds: Dataset) -> list[tuple[int, str, list[str]]]:
     return steps
 
 
-def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput, status: str) -> dict:
+def describe(number: int, out: dict) -> str:
+    """One short phrase on what a query returned, without the vectors themselves."""
+    lines = [line for line in out.get("lines", []) if line != ""]
+    if number == 1:
+        return lines[0][:150] if lines else ""
+    if number == 6:  # first line: the count of each sphere, then the vectors
+        return f"counts {lines[0]}; {len(lines) - 1} vectors" if lines else "no output"
+    if number == 8:  # one `mean,median,stdev,variance` line per input vector
+        empty = sum(1 for line in lines if set(line) <= {","})
+        return f"{len(lines)} stat lines" + (f", {empty} empty sphere(s)" if empty else "")
+    return f"{len(lines)} vector{'' if len(lines) == 1 else 's'}"
+
+
+def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput, status: str, result: str = "") -> dict:
     return {
         "timestamp": ts, "dataset": ds.name, "step": step, "query": query, "params": params,
         "time_ms": round(m["time_ms"], 3), "cpu_ms": m["cpu_ms"], "cores": round(m["cores"], 2), "ram_peak_mb": m["ram_peak_mb"],
-        "throughput": "" if throughput is None else round(throughput, 1), "status": status,
+        "throughput": "" if throughput is None else round(throughput, 1), "status": status, "result": result,
     }
 
 
@@ -79,7 +93,7 @@ def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool =
             run, n_vectors = client.prepare(number, params)  # reads the input files: not measured
             out, m = client.measured(run)
             status = "FAILED" if out.get("failed") else "ok"
-            rows.append(row(ts, ds, "exec", number, text, m, n_vectors / (m["time_ms"] / 1000), status))
+            rows.append(row(ts, ds, "exec", number, text, m, n_vectors / (m["time_ms"] / 1000), status, describe(number, out)))
         except (InvalidParameters, ValueError, RuntimeError) as exc:
             rows.append(row(ts, ds, "exec", number, text, {"time_ms": 0, "cpu_ms": 0, "cores": 0, "ram_peak_mb": 0}, None,
                             f"error: {str(exc)[:120]}".replace("\n", " ")))
@@ -100,8 +114,8 @@ def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool =
 
 def print_summary(ds: Dataset, rows: list[dict], path: Path) -> None:
     print(f"\n{ds.name}")
-    print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'ram MB':>9}{'per s':>10}  status   params")
+    print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'ram MB':>9}{'per s':>10}  status   result{'':<22} params")
     for r in rows:
         print(f"{r['step']:<6}{str(r['query']):<7}{r['time_ms']:>12,.1f}{r['cpu_ms']:>12,.1f}{r['cores']:>7}"
-              f"{r['ram_peak_mb']:>9,.0f}{str(r['throughput']):>10}  {r['status']:<8} {r['params']}")
+              f"{r['ram_peak_mb']:>9,.0f}{str(r['throughput']):>10}  {r['status']:<8} {r['result']:<28} {r['params']}")
     print(f"results: {path}")
