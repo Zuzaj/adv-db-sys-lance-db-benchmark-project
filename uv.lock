@@ -384,7 +384,8 @@ dependencies = [
 [package.optional-dependencies]
 db = [
     { name = "fastapi" },
-    { name = "lancedb" },
+    { name = "lancedb", marker = "platform_machine != 'x86_64' or sys_platform != 'linux'" },
+    { name = "lancedb-compat", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "pydantic" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -394,7 +395,8 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'db'", specifier = ">=0.115.6" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "huggingface-hub", specifier = ">=0.26.0" },
-    { name = "lancedb", marker = "extra == 'db'", specifier = "==0.40.0" },
+    { name = "lancedb", marker = "(platform_machine != 'x86_64' and extra == 'db') or (sys_platform != 'linux' and extra == 'db')", specifier = "==0.40.0" },
+    { name = "lancedb-compat", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'db'", specifier = "==0.40.0" },
     { name = "numpy", specifier = "==2.4.4" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "pyarrow", specifier = "==26.0.0" },
@@ -402,6 +404,23 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'db'", specifier = ">=0.34.0" },
 ]
 provides-extras = ["db"]
+
+[[package]]
+name = "lancedb-compat"
+version = "0.40.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "deprecation" },
+    { name = "lance-namespace" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "pyarrow" },
+    { name = "pydantic" },
+    { name = "tqdm" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1d/11/681bb3e1e6bbdbfd3342a3f4c49e5ea1d3f32b8425aa4fb58bf98245d606/lancedb_compat-0.40.0-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:c19ff36e730d66a5fbe69cb1484e42c9e50847581515898357ade748c6f3cd57", size = 74960758, upload-time = "2026-10-07T10:35:19.414Z" },
+]
 
 [[package]]
 name = "numpy"

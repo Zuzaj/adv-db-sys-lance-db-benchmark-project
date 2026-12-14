@@ -61,9 +61,11 @@ podman compose build
 podman compose up -d db
 ```
 
-**Old CPU (the course server, Xeon E5-2609 v2, no AVX2):** the LanceDB wheels from PyPI are built for AVX2 and crash there with
-`Illegal instruction` (exit code 132). Build LanceDB from source for a generic x86-64 CPU instead (long build, several GB of RAM):
-`LANCEDB_FROM_SOURCE=1 podman compose build`. The image build ends with a check that `import lancedb` works on the CPU.
+**Old CPU (the course server, Xeon E5-2609 v2, no AVX2):** the normal `lancedb` wheel is built for AVX2 and crashes there with
+`Illegal instruction` (exit code 132, [lancedb#3324](https://github.com/lancedb/lancedb/issues/3324)). On x86-64 Linux `pyproject.toml`
+therefore installs `lancedb-compat==0.40.0`, the same release built by the LanceDB maintainers for CPUs without AVX2 (same `lancedb` module).
+Fallback if that wheel also fails: build LanceDB from source with `LANCEDB_FROM_SOURCE=1 podman compose build` (long build).
+The image build ends with a check that `import lancedb` works on the CPU.
 
 Optional environment: `DATA_HOST`, `DB_URI` (`./db`; `/db` in the container), `RESULTS_DIR`, `SERVER_URL`, `LOAD_BATCH_ROWS` (`50000`),
 `RANDOM_SEED` (`42`, only for spot checks).

@@ -19,7 +19,10 @@ dependencies = [
 [project.optional-dependencies]
 # Database side (db container): LanceDB engine plus the HTTP wrapper
 db = [
-    "lancedb==0.40.0",
+    # x86-64 Linux gets the "compat" build of the same release: the normal wheel is compiled for AVX2 and dies with SIGILL on older
+    # CPUs (the course server, Xeon E5-2609 v2). Both packages provide the same `lancedb` module. See lancedb/lancedb#3324.
+    "lancedb-compat==0.40.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "lancedb==0.40.0; sys_platform != 'linux' or platform_machine != 'x86_64'",
     "fastapi>=0.115.6",
     "uvicorn[standard]>=0.34.0",
     "pydantic>=2.10.3",
