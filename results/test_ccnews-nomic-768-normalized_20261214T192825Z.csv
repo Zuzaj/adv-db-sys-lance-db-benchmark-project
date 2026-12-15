@@ -1,0 +1,15 @@
+timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status,result
+20261214T192825Z,ccnews-nomic-768-normalized,load,,train.csv,130796.08,141948.4,1.09,12846.9,3787.0,ok,
+20261214T192825Z,ccnews-nomic-768-normalized,exec,1,test.csv ground_truth.csv,1247145.702,3641945.8,2.92,11922.7,0.8,ok,"passed (1000/1000 queries match exactly, recall@100=0.999970, ties=3, max_dist_err=3.6e-07, undefined=0)"
+20261214T192825Z,ccnews-nomic-768-normalized,exec,2,vector.csv 10,1347.488,3882.1,2.88,10833.3,0.7,ok,10 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,3,set.csv 10,6444.994,18523.6,2.87,11161.9,0.8,ok,50 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,4,set.csv 20,6183.655,18177.9,2.94,11287.9,0.8,ok,20 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,5,vector.csv 0.25719,1224.418,3491.9,2.85,11224.3,0.8,ok,50 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,6,set.csv 0.25719,6828.803,19065.4,2.79,11085.9,0.7,ok,"counts 78,44,19,85,90; 316 vectors"
+20261214T192825Z,ccnews-nomic-768-normalized,exec,7,vector.csv 0.245874 0.259394,1189.119,3564.0,3.0,10981.8,0.8,ok,40 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,8,set.csv 0.25719,6271.431,18250.6,2.91,11186.1,0.8,ok,5 stat lines
+20261214T192825Z,ccnews-nomic-768-normalized,exec,9,pair.csv,1215.192,3740.8,3.08,10966.7,0.8,ok,1 vector
+20261214T192825Z,ccnews-nomic-768-normalized,exec,10,100 109,20.549,20.9,1.02,10681.3,48.7,ok,10 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,11,100 vector.csv 200,248821.623,735563.7,2.96,11595.6,0.0,ok,10 vectors
+20261214T192825Z,ccnews-nomic-768-normalized,exec,12,set.csv 10,6376.255,18381.1,2.88,11243.7,0.8,ok,1 vector
+20261214T192825Z,ccnews-nomic-768-normalized,clean,,,156.531,155.5,0.99,10718.2,,ok,
