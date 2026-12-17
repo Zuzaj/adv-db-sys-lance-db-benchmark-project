@@ -67,7 +67,7 @@ therefore installs `lancedb-compat==0.42.1`, the same release built by the Lance
 Fallback if that wheel also fails: build LanceDB from source with `LANCEDB_FROM_SOURCE=1 podman compose build` (long build).
 The image build ends with a check that `import lancedb` works on the CPU.
 
-Optional environment: `DATA_HOST`, `DB_URI` (`./db`; `/db` in the container), `RESULTS_DIR`, `SERVER_URL`, `LOAD_BATCH_ROWS` (`50000`),
+Optional environment: `DATA_HOST`, `DB_URI` (`./lancedb_data`; `/db` in the container), `RESULTS_DIR`, `SERVER_URL`, `LOAD_BATCH_ROWS` (`50000`),
 `RANDOM_SEED` (`42`, only for spot checks).
 
 ### Datasets
@@ -177,14 +177,18 @@ export DATA_HOST=~/ADB COMPOSE_PROJECT_NAME=lancedb07
 podman compose build
 podman compose up -d db
 
-# the agreed commands, from the client container
-podman compose run --rm benchmark db load cohere
-podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
-podman compose run --rm benchmark db exec 1 data/cohere-small-100k/test.csv data/cohere-small-100k/ground_truth.csv
-podman compose run --rm benchmark db clean
+# the agreed commands, as ./db from the repository folder (a wrapper around the client container;
+# it starts the db container if needed and maps ~/ADB and ./queries paths into the container)
+./db load cohere
+./db exec 2 ~/ADB/cohere-small-100k/inputs/vector.csv 10
+./db exec 1 ~/ADB/cohere-small-100k/test.csv ~/ADB/cohere-small-100k/ground_truth.csv
+./db clean
 
-# measured cycle: load -> test plan -> clean, results in results/test_<dataset>_<time>.csv
-podman compose run --rm benchmark db test cohere
+# measured cycle: load -> test plan (default: ~/ADB/<dataset>/test_plan.txt) -> clean, results in results/test_<dataset>_<time>.csv
+./db test cohere
+
+# the same without the wrapper
+podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
 
 # datasets that are not on disk yet (needs DATASET, e.g. cohere-small-100k or all)
 DATASET=cohere-small-100k podman compose --profile download run --rm download

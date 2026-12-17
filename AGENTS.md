@@ -8,7 +8,7 @@ If anything here contradicts what you observe in the code or runtime, trust your
 - **Course**: Advanced Database Systems 2026 (instructor: Igor Wojnicki), group `07-strycharz-jarlaczynska` (Zuzanna Jarlaczyńska, Tomasz Strycharz). Everything relevant must live on `main`.
 - **Technology**: **LanceDB** (open-source, embedded, pinned `0.42.1`) built on Apache Arrow (`26.0.0`) and the Lance columnar format.
 - **Architecture** (Podman only): two containers built from one [Dockerfile](Dockerfile) (`ROLE=db` vs `ROLE=client`), defined in [compose.yaml](compose.yaml):
-  - **`db` (service `db`)**: embedded LanceDB behind a stateless FastAPI wrapper ([src/lancedb_bench/server.py](src/lancedb_bench/server.py)): `/load` (runs [scripts/load.py](scripts/load.py) in a child process), `/clean`, `/goal/{n}` (queries 2-12), `/search` (one kNN search, used by query 1), `/measure/start|stop` (cgroup CPU time and peak RAM, [measure.py](src/lancedb_bench/measure.py)), `/health`. Mounts the datasets read-only and `./db`.
+  - **`db` (service `db`)**: embedded LanceDB behind a stateless FastAPI wrapper ([src/lancedb_bench/server.py](src/lancedb_bench/server.py)): `/load` (runs [scripts/load.py](scripts/load.py) in a child process), `/clean`, `/goal/{n}` (queries 2-12), `/search` (one kNN search, used by query 1), `/measure/start|stop` (cgroup CPU time and peak RAM, [measure.py](src/lancedb_bench/measure.py)), `/health`. Mounts the datasets read-only and `./lancedb_data`.
   - **`benchmark` (service `benchmark`)**: the client, with **no `lancedb` dependency**: `db load|exec|clean|test` ([cli.py](src/lancedb_bench/cli.py)). Mounts the datasets and `./queries` read-only and `./results`. It reads the input files and the test plan, sends vectors over HTTP and times every step.
   - **`download` (profile `download`)**: the client image with the dataset folder read-write, fetches datasets from Hugging Face.
 - **One table**: every dataset is loaded into the same table `vectors` (`config.TABLE_NAME`), one dataset at a time; the loaded dataset is recorded in `<DB_URI>/loaded_dataset.txt`. `db exec` never takes a dataset name. Short names `cohere`, `nytimes`, `ccnews`, `glove` (`config.ALIASES`).
@@ -38,10 +38,10 @@ data/, db/                Not committed (datasets, LanceDB directory)
 export DATA_HOST=~/ADB COMPOSE_PROJECT_NAME=lancedb07
 podman compose build
 podman compose up -d db
-podman compose run --rm benchmark db load cohere
-podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
-podman compose run --rm benchmark db test cohere     # measured cycle -> results/test_<dataset>_<time>.csv
-podman compose run --rm benchmark db clean
+./db load cohere                                     # ./db = wrapper script around: podman compose run --rm -T benchmark db ...
+./db exec 2 ~/ADB/cohere-small-100k/inputs/vector.csv 10
+./db test cohere                                     # measured cycle -> results/test_<dataset>_<time>.csv
+./db clean
 podman compose exec db python scripts/check_setup.py --dataset cohere
 DATASET=cohere-small-100k podman compose --profile download run --rm download
 
@@ -52,7 +52,7 @@ uv run db load cohere                                    # terminal 2
 uv run python scripts/test_goals.py                      # end-to-end test on synthetic data (run it after every change)
 ```
 
-Environment overrides: `DATA_DIR` (`./data`), `DB_URI` (`./db`), `RESULTS_DIR` (`./results`), `SERVER_URL` (`http://localhost:8000`), `DATASET` (helper scripts only), `LOAD_BATCH_ROWS` (`50000`), `RANDOM_SEED` (`42`). The compose file sets no CPU or memory limits (64 GB RAM, ~100 GB disk, many cores; rootless Podman there has no `cpuset` controller).
+Environment overrides: `DATA_DIR` (`./data`), `DB_URI` (`./lancedb_data`), `RESULTS_DIR` (`./results`), `SERVER_URL` (`http://localhost:8000`), `DATASET` (helper scripts only), `LOAD_BATCH_ROWS` (`50000`), `RANDOM_SEED` (`42`). The compose file sets no CPU or memory limits (64 GB RAM, ~100 GB disk, many cores; rootless Podman there has no `cpuset` controller).
 
 ## 4. Verified LanceDB Facts & Pitfalls (observed on 0.40.0, code tested on 0.42.1)
 

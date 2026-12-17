@@ -41,7 +41,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ${DATA_HOST:-./data}:/data:ro   # datasets
-      - ./db:/db                        # LanceDB directory
+      - ./lancedb_data:/db              # LanceDB directory (not ./db: that name is the CLI script)
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
       interval: 5s

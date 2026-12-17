@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Runs the `db` CLI of this repository in the Podman client container, from the repository folder:
+#   ./db load cohere
+#   ./db exec 2 ~/ADB/cohere-small-100k/inputs/vector.csv 10
+#   ./db clean
+#   ./db test cohere
+# The database container starts on its own if it is not running.
+#
+# File arguments are translated to container paths: files under the dataset folder (DATA_HOST, default ~/ADB
+# if it exists, else ./data) and under ./queries are visible in the container; other files are refused.
+set -euo pipefail
+cd "$(dirname "$0")"
+repo=$(pwd -P)
+
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-lancedb07}"
+if [ -z "${DATA_HOST:-}" ]; then
+  if [ -d "$HOME/ADB" ]; then DATA_HOST="$HOME/ADB"; else DATA_HOST="$repo/data"; fi
+fi
+export DATA_HOST
+data_root=$(cd "$DATA_HOST" && pwd -P)
+
+if [ -n "${ADS_COMPOSE:-}" ]; then compose=($ADS_COMPOSE)
+elif command -v podman-compose >/dev/null 2>&1; then compose=(podman-compose)
+else compose=(podman compose); fi
+
+args=()
+for a in "$@"; do
+  if [ -f "$a" ]; then
+    abs="$(cd "$(dirname "$a")" && pwd -P)/$(basename "$a")"
+    case "$abs" in
+      "$data_root"/*) a="/data${abs#"$data_root"}" ;;
+      "$repo"/queries/*) a="/workspace/queries${abs#"$repo/queries"}" ;;
+      *) echo "db: $a is outside $data_root and $repo/queries, the container cannot read it" >&2; exit 2 ;;
+    esac
+  fi
+  args+=("$a")
+done
+
+if ! podman ps --format '{{.Names}}' | grep -qx "${COMPOSE_PROJECT_NAME}_db_1"; then
+  "${compose[@]}" up -d db >&2
+fi
+exec "${compose[@]}" run --rm -T benchmark db ${args[@]+"${args[@]}"}

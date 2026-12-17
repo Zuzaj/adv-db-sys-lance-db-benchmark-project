@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 data
-db
+lancedb_data
 # results: keep small summaries (markdown, csv) in per-dataset folders, nothing else
 results/**
 !results/**/

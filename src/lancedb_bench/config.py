@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))
-DB_URI = os.getenv("DB_URI", "./db")
+DB_URI = os.getenv("DB_URI", "./lancedb_data")
 RESULTS_DIR = Path(os.getenv("RESULTS_DIR", "./results"))
 SERVER_URL = os.getenv("SERVER_URL", "http://localhost:8000")
 HF_REPO = os.getenv("HF_REPO", "zuzaj/ADB")
