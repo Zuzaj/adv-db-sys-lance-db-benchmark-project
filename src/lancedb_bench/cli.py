@@ -3,7 +3,7 @@
     db load <dataset>                  create the table `vectors` and fill it with the dataset's train.csv (replaces any other)
     db exec <query> [params...]        run a query on the data currently in the database, print the output
     db clean                           empty the table and drop it from the database
-    db test <dataset...|all> [--plan FILE] [--keep]
+    db test <dataset...|all> [--plan FILE] [--keep] [--skip-q1]
                                        load -> every query of the test plan once (output not printed) -> clean, measured;
                                        prints a summary of the performance measures and the path of the results CSV
 
@@ -71,13 +71,14 @@ def cmd_test(client: Client, argv: list[str]) -> int:
     p.add_argument("datasets", nargs="+", help="`all` (5 baseline datasets) or dataset names")
     p.add_argument("--plan", help="test plan file (default: <dataset folder>/test_plan.txt)")
     p.add_argument("--keep", action="store_true", help="skip the final clean (the dataset stays loaded)")
+    p.add_argument("--skip-q1", action="store_true", help="skip query 1 (ground-truth check) when re-timing large datasets")
     a = p.parse_args(argv)
     datasets = [Dataset(n) for n in BASELINE_DATASETS] if [d.lower() for d in a.datasets] == ["all"] else [dataset_arg(d) for d in a.datasets]
     if a.plan and len(datasets) > 1:
         raise InvalidParameters("--plan works with one dataset only")
     failed = False
     for ds in datasets:
-        path, rows = run_test(client, ds, Path(a.plan) if a.plan else None, keep=a.keep and ds is datasets[-1], log=lambda m: print(m, file=sys.stderr))
+        path, rows = run_test(client, ds, Path(a.plan) if a.plan else None, keep=a.keep and ds is datasets[-1], skip_q1=a.skip_q1, log=lambda m: print(m, file=sys.stderr))
         print_summary(ds, rows, path)
         failed |= any(r["status"] != "ok" for r in rows)
     return EXIT_FAILURE if failed else EXIT_OK

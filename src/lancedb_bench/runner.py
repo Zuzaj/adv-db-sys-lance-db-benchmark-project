@@ -9,13 +9,13 @@ of `db exec` (query number, then its parameters); paths are relative to the data
 Only the performance is reported: a summary table on stdout and a CSV file in RESULTS_DIR. The query output itself is not
 printed or stored, but the `result` column says how much came back (e.g. "22 vectors"), to check that the parameters make sense.
 
-Measures (CPU time and RAM peak come from the db container, see measure.py):
+Measures (CPU time and optional RAM peak come from the db container, see measure.py):
   time_ms        latency on the client clock around the query only (input files are read before the timer starts)
   cpu_ms         CPU time used by the db container during the step, summed over all cores
   cores          cpu_ms / time_ms: average number of busy cores
-  ram_peak_mb    peak memory of the db container during the step
-  throughput     query vectors handled per second (Q1: all test vectors, a set.csv query: its 5 vectors, otherwise 1);
-                 for load: rows loaded per second
+  disk_mb        live size of the database on disk after load (one value per dataset, on the load row only)
+  ram_peak_mb    optional peak memory of the db container (omitted unless MEASURE_RAM=1)
+  throughput     bulk steps only: load = rows loaded per second, Q1 = test vectors answered per second (empty for Q2-Q12 and clean)
 """
 import csv
 import time
@@ -80,14 +80,17 @@ def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput
     return out
 
 
-def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool = False, log=print) -> tuple[Path, list[dict]]:
+def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool = False, skip_q1: bool = False, log=print) -> tuple[Path, list[dict]]:
     """Run the cycle for one dataset. Returns (path of the results CSV, its rows)."""
     plan = plan or ds.dir / PLAN_FILE
     steps = read_plan(plan, ds)
+    if skip_q1:
+        steps = [s for s in steps if s[0] != 1]
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     rows: list[dict] = []
 
-    log(f"===== db test {ds.name}: {len(steps)} queries from {plan} =====")
+    skipped_note = " (Q1 skipped)" if skip_q1 else ""
+    log(f"===== db test {ds.name}: {len(steps)} queries from {plan}{skipped_note} =====")
     log("load ...")
     info, m = client.measured(lambda: client.load(ds.name, reset=True))
     rows.append(row(ts, ds, "load", "", "train.csv", m, info["rows"] / (m["time_ms"] / 1000), "ok", disk_mb=info.get("disk_mb")))
@@ -98,7 +101,8 @@ def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool =
             run, n_vectors = client.prepare(number, params)  # reads the input files: not measured
             out, m = client.measured(run)
             status = "FAILED" if out.get("failed") else "ok"
-            rows.append(row(ts, ds, "exec", number, text, m, n_vectors / (m["time_ms"] / 1000), status, describe(number, out)))
+            throughput = n_vectors / (m["time_ms"] / 1000) if number == 1 else None
+            rows.append(row(ts, ds, "exec", number, text, m, throughput, status, describe(number, out)))
         except (InvalidParameters, ValueError, RuntimeError) as exc:
             rows.append(row(ts, ds, "exec", number, text, {"time_ms": 0, "cpu_ms": 0, "cores": 0, "ram_peak_mb": None}, None,
                             f"error: {str(exc)[:120]}".replace("\n", " ")))
