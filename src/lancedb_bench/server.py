@@ -109,7 +109,7 @@ def clean():
 @app.post("/measure/start")
 def measure_start():
     meter.start()
-    return {"source": meter.source}
+    return {"source": meter.source, "measure_ram": meter.measure_ram}
 
 
 @app.post("/measure/stop")

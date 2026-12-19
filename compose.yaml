@@ -26,6 +26,7 @@ x-common: &common
     - label=disable
   environment:
     - SERVER_URL=http://db:8000
+    - MEASURE_RAM
 
 services:
   db:
