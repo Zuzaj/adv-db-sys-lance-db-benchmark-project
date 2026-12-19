@@ -68,7 +68,7 @@ def cmd_test(client: Client, argv: list[str]) -> int:
     from lancedb_bench.config import BASELINE_DATASETS
     from lancedb_bench.runner import print_summary, run_test
     p = argparse.ArgumentParser(prog="db test", description="load -> queries of the test plan -> clean, measured.")
-    p.add_argument("datasets", nargs="+", help="`all` (5 baseline datasets) or dataset names")
+    p.add_argument("datasets", nargs="+", help="`all` (4 baseline datasets) or dataset names")
     p.add_argument("--plan", help="test plan file (default: <dataset folder>/test_plan.txt)")
     p.add_argument("--keep", action="store_true", help="skip the final clean (the dataset stays loaded)")
     p.add_argument("--skip-q1", action="store_true", help="skip query 1 (ground-truth check) when re-timing large datasets")
