@@ -26,8 +26,8 @@ from lancedb_bench.config import RESULTS_DIR, Dataset
 from lancedb_bench.spec import GOALS
 
 PLAN_FILE = "test_plan.txt"
-COLUMNS = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "throughput", "status", "result"]
-COLUMNS_WITH_RAM = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "ram_peak_mb", "throughput", "status", "result"]
+COLUMNS = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "disk_mb", "throughput", "status", "result"]
+COLUMNS_WITH_RAM = ["timestamp", "dataset", "step", "query", "params", "time_ms", "cpu_ms", "cores", "disk_mb", "ram_peak_mb", "throughput", "status", "result"]
 
 
 def resolve_path(token: str, bases: list[Path]) -> str:
@@ -68,10 +68,11 @@ def describe(number: int, out: dict) -> str:
     return f"{len(lines)} vector{'' if len(lines) == 1 else 's'}"
 
 
-def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput, status: str, result: str = "") -> dict:
+def row(ts: str, ds: Dataset, step: str, query, params: str, m: dict, throughput, status: str, result: str = "", disk_mb: float | None = None) -> dict:
     out = {
         "timestamp": ts, "dataset": ds.name, "step": step, "query": query, "params": params,
         "time_ms": round(m["time_ms"], 3), "cpu_ms": m["cpu_ms"], "cores": round(m["cores"], 2),
+        "disk_mb": "" if disk_mb is None else disk_mb,
         "throughput": "" if throughput is None else round(throughput, 1 if throughput >= 1 else 4), "status": status, "result": result,
     }
     if m.get("ram_peak_mb") is not None:
@@ -89,7 +90,7 @@ def run_test(client: Client, ds: Dataset, plan: Path | None = None, keep: bool =
     log(f"===== db test {ds.name}: {len(steps)} queries from {plan} =====")
     log("load ...")
     info, m = client.measured(lambda: client.load(ds.name, reset=True))
-    rows.append(row(ts, ds, "load", "", "train.csv", m, info["rows"] / (m["time_ms"] / 1000), "ok"))
+    rows.append(row(ts, ds, "load", "", "train.csv", m, info["rows"] / (m["time_ms"] / 1000), "ok", disk_mb=info.get("disk_mb")))
 
     for number, text, params in steps:
         log(f"Q{number} {text} ...")
@@ -122,14 +123,16 @@ def print_summary(ds: Dataset, rows: list[dict], path: Path) -> None:
     has_ram = any("ram_peak_mb" in r for r in rows)
     print(f"\n{ds.name}")
     if has_ram:
-        print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'ram MB':>9}{'per s':>10}  status   result{'':<22} params")
+        print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'disk MB':>10}{'ram MB':>9}{'per s':>10}  status   result{'':<22} params")
         for r in rows:
+            disk = f"{r['disk_mb']:>10,.1f}" if r.get("disk_mb") not in (None, "") else f"{'':>10}"
             ram = f"{r['ram_peak_mb']:>9,.0f}" if r.get("ram_peak_mb") is not None else f"{'':>9}"
             print(f"{r['step']:<6}{str(r['query']):<7}{r['time_ms']:>12,.1f}{r['cpu_ms']:>12,.1f}{r['cores']:>7}"
-                  f"{ram}{str(r['throughput']):>10}  {r['status']:<8} {r['result']:<28} {r['params']}")
+                  f"{disk}{ram}{str(r['throughput']):>10}  {r['status']:<8} {r['result']:<28} {r['params']}")
     else:
-        print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'per s':>10}  status   result{'':<22} params")
+        print(f"{'step':<6}{'query':<7}{'time ms':>12}{'cpu ms':>12}{'cores':>7}{'disk MB':>10}{'per s':>10}  status   result{'':<22} params")
         for r in rows:
+            disk = f"{r['disk_mb']:>10,.1f}" if r.get("disk_mb") not in (None, "") else f"{'':>10}"
             print(f"{r['step']:<6}{str(r['query']):<7}{r['time_ms']:>12,.1f}{r['cpu_ms']:>12,.1f}{r['cores']:>7}"
-                  f"{str(r['throughput']):>10}  {r['status']:<8} {r['result']:<28} {r['params']}")
+                  f"{disk}{str(r['throughput']):>10}  {r['status']:<8} {r['result']:<28} {r['params']}")
     print(f"results: {path}")

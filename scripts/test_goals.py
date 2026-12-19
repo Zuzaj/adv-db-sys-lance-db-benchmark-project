@@ -300,6 +300,7 @@ def main() -> None:
             assert all(r["status"] == "ok" for r in trows), trows
             assert all(float(r["time_ms"]) > 0 and float(r["cpu_ms"]) >= 0 for r in trows)
             assert all("ram_peak_mb" not in r for r in trows), "RAM measurement should be disabled by default"
+            assert float(trows[0]["disk_mb"]) > 0 and all(r["disk_mb"] == "" for r in trows[1:]), "disk_mb should be recorded on load only"
             thr = {r["query"]: float(r["throughput"]) * float(r["time_ms"]) / 1000 for r in trows if r["step"] == "exec"}
             assert round(thr["1"]) == N_TEST and round(thr["3"]) == 5 and round(thr["2"]) == 1 and round(thr["9"]) == 1, thr  # pair counts 1 ("a set.csv query: 5, otherwise 1")
             assert round(float(trows[0]["throughput"]) * float(trows[0]["time_ms"]) / 1000) == N_TRAIN

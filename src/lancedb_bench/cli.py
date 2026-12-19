@@ -40,7 +40,8 @@ def cmd_load(client: Client, argv: list[str]) -> int:
     ds = dataset_arg(a.dataset)
     out = client.load(ds.name, reset=a.reset)
     state = "already loaded" if out.get("skipped") else "loaded"
-    print(f"{state}: {out['dataset']} ({out['rows']} vectors, dimension {out['dim']})", file=sys.stderr)
+    disk = f", {out['disk_mb']} MB on disk" if out.get("disk_mb") is not None else ""
+    print(f"{state}: {out['dataset']} ({out['rows']} vectors, dimension {out['dim']}{disk})", file=sys.stderr)
     return EXIT_OK
 
 
