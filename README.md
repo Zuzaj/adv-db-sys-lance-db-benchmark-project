@@ -2,8 +2,8 @@
 
 Group 07: Zuzanna Jarlaczyńska, Tomasz Strycharz. Course: Advanced Database Systems 2026.
 
-Vector-search benchmark of **LanceDB** (open-source, embedded) on five datasets (`cohere-small-100k`, `nytimes-256-angular`,
-`pubmed-arxiv`, `glove-200-angular`, `ccnews-nomic-768-normalized`; the optional `uform-wiki-1m` is not part of the main run).
+Vector-search benchmark of **LanceDB** (open-source, embedded) on four shared datasets (`cohere-small-100k`, `nytimes-256-angular`,
+`glove-200-angular`, `ccnews-nomic-768-normalized`; `pubmed-arxiv` and `uform-wiki-1m` remain in `EXTRA_DATASETS` outside `all`).
 The database runs in its own container behind a stateless HTTP wrapper, and a separate client container runs the agreed
 `db load | exec | clean | test` commands, as agreed in class for all databases, embedded ones included. Containers are run with **Podman**.
 
@@ -31,7 +31,7 @@ calling process and keeps its tables in a local directory, like SQLite or DuckDB
  | /db: LanceDB directory                |  /load /clean| /data:ro   datasets, test plans   |
  | Stateless FastAPI wrapper (server.py) |  /goal/{n}   | /workspace/queries:ro  inputs     |
  | embedded LanceDB, no index            |  /search     | /results: test_<dataset>_<t>.csv  |
- | cgroup CPU/RAM meter (measure.py)     | -----------> | times every step, no lancedb      |
+ | cgroup CPU meter (measure.py)         | -----------> | times every step, no lancedb      |
  +---------------------------------------+              +-----------------------------------+
 ```
 
@@ -68,7 +68,7 @@ Fallback if that wheel also fails: build LanceDB from source with `LANCEDB_FROM_
 The image build ends with a check that `import lancedb` works on the CPU.
 
 Optional environment: `DATA_HOST`, `DB_URI` (`./lancedb_data`; `/db` in the container), `RESULTS_DIR`, `SERVER_URL`, `LOAD_BATCH_ROWS` (`50000`),
-`RANDOM_SEED` (`42`, only for spot checks).
+`RANDOM_SEED` (`42`, only for spot checks), `MEASURE_RAM` (`0` by default; set `1` to enable optional 50 ms RAM sampling).
 
 ### Datasets
 
@@ -84,7 +84,6 @@ Optional environment: `DATA_HOST`, `DB_URI` (`./lancedb_data`; `/db` in the cont
 |---|---|---|---|---|---|---|
 | `cohere-small-100k` (`cohere`) | 100,000 | 768 | 1,000 | 1000 | 0.96 GB | cosine |
 | `nytimes-256-angular` (`nytimes`) | 290,000 | 256 | 10,000 | 1000 | 1.0 GB | cosine |
-| `pubmed-arxiv` | 400,335 | 768 | 1,000 | 1000 | 4.2 GB | cosine |
 | `glove-200-angular` (`glove`) | 1,183,514 | 200 | 10,000 | 100 | 3.0 GB | cosine |
 | `ccnews-nomic-768-normalized` (`ccnews`) | 495,328 | 768 | 1,000 | 100 | 5.2 GB | cosine |
 
@@ -93,6 +92,15 @@ search with a wrong metric does not reproduce the ground truth. **To add a datas
 (name, metric) to `DATASETS`, and use the new name.
 
 ## 5. Design and implementation
+
+### Schema (DDL as code in `scripts/ddl.py`)
+
+Every dataset is loaded into the single table `vectors` with two columns:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | `int64` | 0-based row position in `train.csv`; matches IDs in `ground_truth.csv` |
+| `vector` | `fixed_size_list<float32>[d]` | Float32 embedding, with dimension `d` taken from the dataset |
 
 - `scripts/ddl.py`: part 1 creates the Arrow schema and an empty table; part 2 compacts the table after loading and checks that
   there is no index.
@@ -117,19 +125,20 @@ search with a wrong metric does not reproduce the ground truth. **To add a datas
 | `db load <dataset>` | fills the single table `vectors` with the dataset's `train.csv` (`scripts/load.py` in the db container: schema, 50,000-row batches, compaction, no index). Replaces any other loaded dataset. Short names: `cohere`, `nytimes`, `ccnews`, `glove` (full names also work) |
 | `db exec <query> <params...>` | runs the query on the data currently in the database (no dataset name) and prints the output |
 | `db clean` | drops the table |
-| `db test <dataset...\|all> [--plan FILE] [--keep]` | measured cycle: `load` -> every query of the dataset's `test_plan.txt` once (outputs not printed) -> `clean` (`--keep` skips it); prints a summary table and writes `results/test_<dataset>_<time>.csv` |
+| `db test <dataset...\|all> [--plan FILE] [--keep] [--skip-q1]` | measured cycle: `load` -> every query of the dataset's `test_plan.txt` once (outputs not printed; `--skip-q1` skips Q1) -> `clean` (`--keep` skips it); prints a summary table and writes `results/test_<dataset>_<time>.csv` |
 
 The test plan (`<dataset folder>/test_plan.txt`, shared by all groups) has one query per line, written as the parameters of `db exec`
 (paths relative to the dataset folder, `#` starts a comment). Our generated plans are in `queries/<dataset>/test_plan.txt` (`--plan`).
 
-Measures per step: **time** [ms] on the client clock around the query only (input files are read before the timer starts);
-**CPU time** [ms] of the db container over all cores (cgroup `cpu.stat`; outside a container, the CPU time of the server process
-tree); **cores** = CPU time / time; **RAM peak** [MB] of the db container (cgroup `memory.current` sampled every 50 ms); **throughput**
-[1/s] = query vectors handled per second (Q1: all test vectors, a `set.csv` query: its 5 vectors, otherwise 1; load: rows per second).
-Columns: `timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status,result`. `result` says how much the query returned
-(`22 vectors`, `counts 22,16,16,21,16; 91 vectors`, `5 stat lines`, or the `passed (...)` line of query 1) without storing the output, so you can check that the
-parameters make sense (0 vectors or a huge count is a sign to change them). The measures are a first version and
-may change after the next class meeting.
+Measures per step:
+- **Latency (`time_ms`)**: wall-clock ms on the client clock around the step only (input files are read before the timer starts; one run per step). Includes the HTTP round-trip (`httpx` to FastAPI over Podman loopback), request/response serialization (raw float32 bytes for Q1 `POST /search`, JSON for Q2–Q12), and formatting of returned vectors (~1 ms overhead).
+- **CPU time (`cpu_ms`)**: CPU time of the db container summed over all cores from cgroup `cpu.stat` (`usage_usec` delta; outside a cgroup, process tree CPU time).
+- **Cores (`cores`)**: derived `cpu_ms / time_ms` (average busy cores).
+- **Disk size (`disk_mb`)**: live size of the LanceDB folder (`DB_URI`) after `load` and `optimize(cleanup_older_than=0)`; recorded once per dataset on the `load` row only.
+- **Throughput (`throughput`)**: bulk steps only — `load` (`rows / s`) and `Q1` (`test vectors / s`), left empty for single queries (`Q2–Q12`) and `clean`.
+- **Optional RAM (`ram_peak_mb`)**: disabled by default (`MEASURE_RAM=0`) as agreed in the updated baseline; set `MEASURE_RAM=1` in the db container to re-enable 50 ms cgroup/process sampling.
+
+Columns: `timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result` (plus `ram_peak_mb` only when `MEASURE_RAM=1`). `result` summarizes what came back (`50 vectors`, `counts ...`, `5 stat lines`, or Q1's `passed (...)` line) without storing the output.
 
 ### Queries
 
@@ -166,9 +175,33 @@ TBA
 
 ## 8. Results
 
-No benchmark has been run with the current setup (no index, exact search, `db test` measures) yet. Results are added here after
-a run on the course server, with the hardware, the Podman limits, the library versions and the warm/cold state recorded.
-`results/test_<dataset>_<time>.csv` files are written by `db test`; commit only small summaries.
+**Environment & conditions (course server runs, Dec 14–15, 2026):** Intel Xeon E5-2609 v2 (Ivy Bridge, no AVX/AVX2/FMA), 64 GB RAM,
+rootless Podman (no CPU/memory limits), `lancedb-compat==0.42.1`, `pyarrow==26.0.0`, Python 3.12, exact flat scan (no index), **warm cache**
+(`load` runs immediately before the queries), one run per step. Full CSVs are in `results/test_<dataset>_*.csv`.
+
+*(Note: these runs were captured just before `disk_mb` replaced `ram_peak_mb` and `throughput` was restricted to bulk steps; re-running `db test` with `--skip-q1` on the updated code will record `disk_mb` directly in the CSV.)*
+
+### Highlighted comparison queries (`load`, `Q2`, `Q4`, `Q5`, `Q8`, `Q11`)
+
+Latency `time_ms` (and DB container `cpu_ms` / `cores`):
+
+| Step | `cohere-small-100k` | `nytimes-256-angular` | `glove-200-angular` | `ccnews-nomic-768-normalized` |
+|---|---|---|---|---|
+| `load` (rows/s) | 27,126 ms (3,686.5/s) | 27,304 ms (10,621.3/s) | 76,866 ms (15,397.2/s) | 130,796 ms (3,787.0/s) |
+| `Q2` (kNN, k=10) | 354.8 ms (827.3 cpu, 2.33c) | 418.3 ms (744.1 cpu, 1.78c) | 1,050.4 ms (2,184.1 cpu, 2.08c) | 1,347.5 ms (3,882.1 cpu, 2.88c) |
+| `Q4` (set kNN, k=20) | 1,534.3 ms (3,891.2 cpu, 2.54c) | 1,871.7 ms (3,623.2 cpu, 1.94c) | 5,388.1 ms (11,221.1 cpu, 2.08c) | 6,183.7 ms (18,177.9 cpu, 2.94c) |
+| `Q5` (sphere) | 380.9 ms (812.3 cpu, 2.13c) | 435.2 ms (969.4 cpu, 2.23c) | 1,130.7 ms (2,271.6 cpu, 2.01c) | 1,224.4 ms (3,491.9 cpu, 2.85c) |
+| `Q8` (batch stats) | 1,471.6 ms (3,462.8 cpu, 2.35c) | 1,927.0 ms (3,719.5 cpu, 1.93c) | 5,364.8 ms (11,237.9 cpu, 2.09c) | 6,271.4 ms (18,250.6 cpu, 2.91c) |
+| `Q11` (reverse kNN) | 65,703.6 ms (154,298 cpu, 2.35c) | 75,975.7 ms (148,566 cpu, 1.96c) | 214,959.6 ms (450,726 cpu, 2.10c) | 248,821.6 ms (735,564 cpu, 2.96c) |
+
+### Query 1 correctness gate (full test set, exact search)
+
+| Dataset | Test queries | Exact matches | Recall@k | Ties | Max dist err | Time | Throughput |
+|---|---|---|---|---|---|---|---|
+| `cohere-small-100k` | 1,000 | 1,000 / 1,000 | 0.999998 (k=1000) | 2 | 6.7e-07 | 326.3 s | 3.1 q/s |
+| `nytimes-256-angular` | 10,000 (9 undef.) | 9,991 / 9,991 | 0.999865 (k=1000) | 1,345 | 8.9e-07 | 4,247.6 s | 2.4 q/s |
+| `glove-200-angular` | 10,000 | 10,000 / 10,000 | 0.999999 (k=100) | 1 | 3.3e-07 | 10,717.6 s | 0.9 q/s |
+| `ccnews-nomic-768-normalized` | 1,000 | 1,000 / 1,000 | 0.999970 (k=100) | 3 | 3.6e-07 | 1,247.1 s | 0.8 q/s |
 
 ## 9. User manual and reproduction
 
@@ -204,20 +237,22 @@ Without containers (development), after `uv sync --extra db`:
 uv run uvicorn lancedb_bench.server:app --port 8000          # terminal 1
 uv run db load cohere                                        # terminal 2
 uv run db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
-uv run python scripts/test_goals.py                          # end-to-end test on synthetic data
+uv run --extra db python scripts/test_goals.py               # end-to-end test on synthetic data
 ```
 
 ## 10. Self-evaluation
 
-What works: all queries 1-12 run exactly (no index, flat scan) and are checked against NumPy in the end-to-end test; all datasets
-stream-load in 50,000-row batches with low RAM; the `db` CLI, the test plan and the measures follow the class agreement.
+What works: all queries 1–12 run exactly (no index, flat scan) across all four shared datasets on the course server with `lancedb-compat==0.42.1`,
+passing the Query 1 ground-truth gate (`recall >= 0.999865`, `max_dist_err <= 8.9e-7`); `scripts/test_goals.py` verifies all queries against NumPy;
+all datasets stream-load in 50,000-row batches; and `db test` reports client latency, cgroup CPU time, busy cores, live disk size, and bulk throughput.
 
 Shortcomings:
 
-- **Nothing has been measured on the course server yet**, so the results section is empty and the cgroup CPU/RAM measures and the
-  Podman bind mounts are not verified there.
-- **Speed:** every search scans the whole table; queries with many scans (Q3, Q4, Q12 per input vector, Q11 with m+1 scans) will be
-  slow on the large datasets.
-- **Measures:** the CPU and RAM figures come from the container's cgroup, which includes the page cache; the exact definition of the
-  measures may still change after the class meeting.
+- **Speed without AVX2 / without an index:** every search scans the whole table, and the course server's Ivy Bridge CPU lacks AVX/AVX2/FMA
+  (forcing `lancedb-compat==0.42.1`). Multi-scan queries (Q3, Q4, Q8, Q12) and especially Q11 (201 scans) and Q1 (10,000 scans on `glove`: ~3 hours)
+  are slow.
+- **Fresh `disk_mb` run pending:** the committed Dec 14–15 server CSVs predate adding `disk_mb` and dropping default RAM sampling; a quick re-run
+  with `./db test <dataset> --skip-q1` on the server will record `disk_mb` in the new CSV schema.
+- **Warm cache & single runs:** `db test` runs once per step immediately after `load` (warm OS page cache); cold-cache runs and multi-run variance
+  were not measured.
 - Insert and delete queries are not part of the agreed list and are not implemented.
