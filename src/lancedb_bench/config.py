@@ -20,11 +20,11 @@ HF_REPO = os.getenv("HF_REPO", "zuzaj/ADB")
 BASELINE_DATASETS = {
     "cohere-small-100k": "cosine",
     "nytimes-256-angular": "cosine",  # angular = cosine
-    "pubmed-arxiv": "cosine",
     "glove-200-angular": "cosine",  # angular = cosine
     "ccnews-nomic-768-normalized": "cosine",  # normalized vectors: cosine, dot and L2 rank alike
 }
 EXTRA_DATASETS = {
+    "pubmed-arxiv": "cosine",  # not in the shared 4-dataset server repo; still runnable explicitly
     "uform-wiki-1m": "cosine",  # skipped in main baseline (only 10 ground-truth neighbors); still runnable explicitly
 }
 DATASETS = {**BASELINE_DATASETS, **EXTRA_DATASETS}
@@ -121,7 +121,7 @@ def get_dataset(name: str | None = None) -> Dataset:
 
 
 def select_datasets(name: str | None) -> list[Dataset]:
-    """`all` selects the 5 baseline datasets; otherwise the named one (default: $DATASET or DEFAULT_DATASET)."""
+    """`all` selects the 4 baseline datasets; otherwise the named one (default: $DATASET or DEFAULT_DATASET)."""
     if (name or os.getenv("DATASET")) == "all":  # loaded one after another: the single table holds the last one
         return [Dataset(n) for n in BASELINE_DATASETS]
     return [get_dataset(name)]
@@ -130,5 +130,5 @@ def select_datasets(name: str | None) -> list[Dataset]:
 def add_dataset_arg(parser) -> None:
     parser.add_argument(
         "--dataset", default=None,
-        help=f"dataset name or 'all' (baseline 5; default: $DATASET or {DEFAULT_DATASET}); known: {', '.join(DATASETS)}",
+        help=f"dataset name or 'all' (baseline 4; default: $DATASET or {DEFAULT_DATASET}); known: {', '.join(DATASETS)}",
     )

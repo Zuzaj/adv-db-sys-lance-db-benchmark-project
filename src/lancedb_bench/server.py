@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from lancedb_bench.config import DB_URI, TABLE_NAME, clear_loaded, get_dataset, loaded_dataset
 from lancedb_bench.goals import GOAL_FUNCTIONS, Context, InvalidParameters, NotReady, check_k_rows, search
 from lancedb_bench.measure import Meter
+from lancedb_bench.metrics import dir_size_mb
 from lancedb_bench.spec import parse_params
 
 app = FastAPI(title="LanceDB wrapper")
@@ -80,7 +81,7 @@ def load(req: LoadRequest):
         raise HTTPException(422, str(exc))
     if not req.reset and loaded_dataset() == ds.name and table_exists():
         ctx = get_context()
-        return {"dataset": ds.name, "rows": ctx.rows, "dim": ctx.dim, "skipped": True}
+        return {"dataset": ds.name, "rows": ctx.rows, "dim": ctx.dim, "disk_mb": dir_size_mb(DB_URI), "skipped": True}
     script = Path("scripts/load.py")
     if not script.exists():
         script = Path(__file__).resolve().parents[2] / "scripts" / "load.py"
@@ -92,7 +93,7 @@ def load(req: LoadRequest):
     if proc.returncode != 0:
         raise HTTPException(500, f"load of {ds.name} failed:\n{(proc.stdout + proc.stderr)[-2000:]}")
     ctx = get_context()
-    return {"dataset": ds.name, "rows": ctx.rows, "dim": ctx.dim, "skipped": False}
+    return {"dataset": ds.name, "rows": ctx.rows, "dim": ctx.dim, "disk_mb": dir_size_mb(DB_URI), "skipped": False}
 
 
 @app.post("/clean")
@@ -109,7 +110,7 @@ def clean():
 @app.post("/measure/start")
 def measure_start():
     meter.start()
-    return {"source": meter.source}
+    return {"source": meter.source, "measure_ram": meter.measure_ram}
 
 
 @app.post("/measure/stop")

@@ -12,7 +12,7 @@ A walkthrough of the code as it is now. The README has the commands and the quer
   server.py  FastAPI, stateless          <-------------   cli.py  db load | exec | clean | test
   goals.py   queries 2-12                  /load /clean   client.py  reads inputs, calls the server
   scripts/load.py  ddl.py  ingest.py       /goal/{n}      runner.py  the measured `db test` cycle
-  measure.py cgroup CPU and RAM            /search        results/test_<dataset>_<time>.csv
+  measure.py cgroup CPU (+ optional RAM)   /search        results/test_<dataset>_<time>.csv
   LanceDB in /db, no index                 /measure/*
 ```
 
@@ -24,7 +24,8 @@ Design ideas:
    `db exec` therefore never takes a dataset name.
 3. **No index.** Every search is an exact flat scan (`.bypass_vector_index()`), so results are exact and comparable with the other groups.
 4. **The client reads the input files** and sends vectors; the server only runs queries. Timing happens on the client around the call,
-   CPU and RAM come from the db container's cgroup between `POST /measure/start` and `/measure/stop`.
+   CPU time (and optional peak RAM when `MEASURE_RAM=1`) comes from the db container's cgroup between `POST /measure/start` and `/measure/stop`,
+   and live `disk_mb` is returned by `POST /load`.
 
 ## 2. Repository map
 
@@ -36,7 +37,7 @@ Design ideas:
 | `src/lancedb_bench/data.py` | streaming CSV reading (`pyarrow.csv.open_csv`), ground truth reading |
 | `src/lancedb_bench/goals.py` | queries 2-12 on the db side (exact search, ties by `(distance, id)`) |
 | `src/lancedb_bench/server.py` | the HTTP wrapper |
-| `src/lancedb_bench/measure.py` | the `Meter`: cgroup `cpu.stat` and `memory.current` (process tree outside a cgroup) |
+| `src/lancedb_bench/measure.py` | the `Meter`: cgroup `cpu.stat` (and optional `memory.current` when `MEASURE_RAM=1`; process tree outside a cgroup) |
 | `src/lancedb_bench/client.py` | HTTP client, input reading, query 1 (ground truth check) |
 | `src/lancedb_bench/cli.py` | the `db` command and exit codes |
 | `src/lancedb_bench/runner.py` | `db test`: load, test plan, clean, results CSV |
@@ -71,9 +72,10 @@ load does not block or bloat the web process) and then forgets its cached table 
 
 ## 5. The measured cycle (`db test`)
 
-`runner.run_test` loads the dataset (measured as the `load` step), runs every line of the plan once, then cleans (`--keep` skips this).
+`runner.run_test` loads the dataset (measured as the `load` step, recording `disk_mb` and load throughput), runs every line of the plan once
+(`--skip-q1` skips Q1; throughput is recorded only for bulk steps `load` and `Q1`), then cleans (`--keep` skips this).
 For each step the client reads its inputs first (not timed), calls `/measure/start`, times the call, and calls `/measure/stop` to get
-CPU time and peak RAM of the container. It writes `results/test_<dataset>_<time>.csv` and prints a summary.
+CPU time (and optional peak RAM if `MEASURE_RAM=1`) of the container. It writes `results/test_<dataset>_<time>.csv` and prints a summary.
 
 ## 6. Limits and decisions
 

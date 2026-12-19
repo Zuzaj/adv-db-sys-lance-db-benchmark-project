@@ -298,15 +298,24 @@ def main() -> None:
                 trows = list(csv.DictReader(fh))
             assert [r["step"] for r in trows] == ["load"] + ["exec"] * 8 + ["clean"], [r["step"] for r in trows]
             assert all(r["status"] == "ok" for r in trows), trows
-            assert all(float(r["time_ms"]) > 0 and float(r["cpu_ms"]) >= 0 and float(r["ram_peak_mb"]) > 0 for r in trows)
-            thr = {r["query"]: float(r["throughput"]) * float(r["time_ms"]) / 1000 for r in trows if r["step"] == "exec"}
-            assert round(thr["1"]) == N_TEST and round(thr["3"]) == 5 and round(thr["2"]) == 1 and round(thr["9"]) == 1, thr  # pair counts 1 ("a set.csv query: 5, otherwise 1")
+            assert all(float(r["time_ms"]) > 0 and float(r["cpu_ms"]) >= 0 for r in trows)
+            assert all("ram_peak_mb" not in r for r in trows), "RAM measurement should be disabled by default"
+            assert float(trows[0]["disk_mb"]) > 0 and all(r["disk_mb"] == "" for r in trows[1:]), "disk_mb should be recorded on load only"
+            q1_row = next(r for r in trows if r["step"] == "exec" and r["query"] == "1")
+            assert round(float(q1_row["throughput"]) * float(q1_row["time_ms"]) / 1000) == N_TEST, q1_row
+            assert all(r["throughput"] == "" for r in trows if r["step"] == "exec" and r["query"] != "1"), "throughput should be empty for single queries Q2-Q12"
+            assert trows[-1]["throughput"] == "", "throughput should be empty for clean"
             assert round(float(trows[0]["throughput"]) * float(trows[0]["time_ms"]) / 1000) == N_TRAIN
             res = {r["query"]: r["result"] for r in trows if r["step"] == "exec"}
             assert res["2"] == "5 vectors" and res["1"].startswith("passed") and res["3"] == "25 vectors" and res["9"] == "1 vector", res  # result column: what came back
             assert all(res[q] for q in res), res
             assert not list(db_dir.glob("*.lance")), "db test did not clean"
-            print(f"  PASS: clean, load, exec on empty db (exit 1), db test -> {csv_paths[0].name}")
+            run_cmd(cli + ["test", "cohere", "--skip-q1"], env)
+            csv_paths2 = sorted(results_dir.glob(f"test_{DATASET}_*.csv"))
+            with open(csv_paths2[-1], newline="") as fh:
+                srows = list(csv.DictReader(fh))
+            assert all(r["query"] != "1" for r in srows) and len(srows) == 9, srows  # load + 7 queries + clean
+            print(f"  PASS: clean, load, exec on empty db (exit 1), db test (+ --skip-q1) -> {csv_paths[0].name}")
         except Exception:
             log_fh.flush()
             if server_log.exists():

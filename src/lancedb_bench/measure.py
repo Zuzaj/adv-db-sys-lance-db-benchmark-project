@@ -3,16 +3,18 @@
 CPU time [ms]: CPU used by the whole db container during the step, summed over all cores, from the container's cgroup
                (`cpu.stat` usage_usec, the counter `podman stats` shows). Outside a cgroup (native run) the CPU time of the
                server process and its finished children is used instead.
-RAM peak [MB]: highest memory use sampled every 50 ms during the step: the container's `memory.current` (private memory plus
-               the cache that holds data), or the summed RSS of the server process tree outside a cgroup. Memory reserved
-               earlier and no longer used is not counted, because the peak is taken only from samples inside the step.
+RAM peak [MB]: optional, disabled by default (`MEASURE_RAM=0`). The updated baseline replaces RAM with disk size on disk;
+               set `MEASURE_RAM=1` in the db container to re-enable 50 ms sampling of cgroup `memory.current` (or process
+               tree RSS outside a cgroup).
 """
+import os
 import threading
 from pathlib import Path
 
 import psutil
 
 SAMPLE_S = 0.05
+MEASURE_RAM = os.getenv("MEASURE_RAM", "0").lower() in ("1", "true", "yes")
 
 
 def _read(path: str) -> str | None:
@@ -59,8 +61,11 @@ def process_mem_bytes() -> int:
 class Meter:
     """start() ... stop() -> {"cpu_ms", "ram_peak_mb", "source"}. One measurement at a time."""
 
-    def __init__(self) -> None:
-        self.source = "cgroup" if cgroup_cpu_ms() is not None and cgroup_mem_bytes() is not None else "process"
+    def __init__(self, measure_ram: bool = MEASURE_RAM) -> None:
+        self.measure_ram = measure_ram
+        has_cpu = cgroup_cpu_ms() is not None
+        has_mem = (not measure_ram) or (cgroup_mem_bytes() is not None)
+        self.source = "cgroup" if has_cpu and has_mem else "process"
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._cpu0 = 0.0
@@ -79,17 +84,22 @@ class Meter:
     def start(self) -> None:
         if self._thread:
             self.stop()
+        self._cpu0 = self._cpu()
+        if not self.measure_ram:
+            return
         self._stop.clear()
         self._peak = self._mem()
-        self._cpu0 = self._cpu()
         self._thread = threading.Thread(target=self._sample, daemon=True)
         self._thread.start()
 
     def stop(self) -> dict:
         cpu_ms = self._cpu() - self._cpu0
-        self._peak = max(self._peak, self._mem())
-        self._stop.set()
-        if self._thread:
-            self._thread.join()
-            self._thread = None
-        return {"cpu_ms": round(cpu_ms, 1), "ram_peak_mb": round(self._peak / (1024 * 1024), 1), "source": self.source}
+        ram_peak_mb = None
+        if self.measure_ram:
+            self._peak = max(self._peak, self._mem())
+            self._stop.set()
+            if self._thread:
+                self._thread.join()
+                self._thread = None
+            ram_peak_mb = round(self._peak / (1024 * 1024), 1)
+        return {"cpu_ms": round(cpu_ms, 1), "ram_peak_mb": ram_peak_mb, "source": self.source}
