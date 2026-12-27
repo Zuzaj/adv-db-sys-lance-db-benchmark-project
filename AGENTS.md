@@ -8,8 +8,9 @@ If anything here contradicts what you observe in the code or runtime, trust your
 - **Course**: Advanced Database Systems 2026 (instructor: Igor Wojnicki), group `07-strycharz-jarlaczynska` (Zuzanna Jarlaczyńska, Tomasz Strycharz). Everything relevant must live on `main`.
 - **Technology**: **LanceDB** (open-source, embedded, pinned `0.42.1`) built on Apache Arrow (`26.0.0`) and the Lance columnar format.
 - **Architecture** (Podman only): two containers built from one [Dockerfile](Dockerfile) (`ROLE=db` vs `ROLE=client`), defined in [compose.yaml](compose.yaml):
-  - **`db` (service `db`)**: embedded LanceDB behind a stateless FastAPI wrapper ([src/lancedb_bench/server.py](src/lancedb_bench/server.py)): `/load` (runs [scripts/load.py](scripts/load.py) in a child process and returns `disk_mb`), `/clean`, `/goal/{n}` (queries 2-12), `/search` (one kNN search, used by query 1), `/measure/start|stop` (cgroup CPU time, optional RAM when `MEASURE_RAM=1`, [measure.py](src/lancedb_bench/measure.py)), `/health`. Mounts the datasets read-only and `./lancedb_data`.
-  - **`benchmark` (service `benchmark`)**: the client, with **no `lancedb` dependency**: `db load|exec|clean|test` ([cli.py](src/lancedb_bench/cli.py), including optional `--skip-q1` on `db test`). Mounts the datasets and `./queries` read-only and `./results`. It reads the input files and the test plan, sends vectors over HTTP and times every step.
+  - **`db` (service `db`)**: embedded LanceDB behind a stateless FastAPI wrapper ([src/lancedb_bench/server.py](src/lancedb_bench/server.py)): `/load` (runs [scripts/load.py](scripts/load.py) in a child process and returns `disk_mb`), `/clean` (returns pre-clean `disk_mb` before dropping the table), `/disk`, `/goal/{n}` (queries 2-12), `/search` (one kNN search, used by query 1), `/measure/start|stop` (cgroup CPU time, optional RAM when `MEASURE_RAM=1`, [measure.py](src/lancedb_bench/measure.py)), `/health` (includes `cgroup_limits()`). Mounts the datasets read-only and `./lancedb_data`.
+  - **`benchmark` (service `benchmark`)**: the client, with **no `lancedb` dependency**: `db load|exec|clean|test` ([cli.py](src/lancedb_bench/cli.py), including optional `--skip-q1`, `--queries 2,4,8,11`, and `--tag` on `db test`). Mounts the datasets and `./queries` read-only and `./results`. It reads the input files and the test plan, sends vectors over HTTP and times every step.
+  - **`compose.limited.yaml`**: Podman override for Test Set 2 (`DB_CPUS:-1`, `DB_MEM_LIMIT:-2g`, `LOAD_BATCH_ROWS:-10000`), activated via `LIMITED=1 ./db ...`.
   - **`download` (profile `download`)**: the client image with the dataset folder read-write, fetches datasets from Hugging Face.
 - **One table**: every dataset is loaded into the same table `vectors` (`config.TABLE_NAME`), one dataset at a time; the loaded dataset is recorded in `<DB_URI>/loaded_dataset.txt`. `db exec` never takes a dataset name. Short names `cohere`, `nytimes`, `ccnews`, `glove` (`config.ALIASES`).
 - **Datasets**: 4 shared baseline CSV datasets (`cohere-small-100k`, `nytimes-256-angular`, `glove-200-angular`, `ccnews-nomic-768-normalized`) in `BASELINE_DATASETS`, plus optional `pubmed-arxiv` and `uform-wiki-1m` in `EXTRA_DATASETS` ([config.py](src/lancedb_bench/config.py)). Hosted on Hugging Face (`zuzaj/ADB`); on the course server in `~/ADB`. All use **cosine** distance.
@@ -22,7 +23,7 @@ If anything here contradicts what you observe in the code or runtime, trust your
 README.md                 Course documentation (checklist sections 1-10)
 AGENTS.md                 This file (agent instructions)
 docs/how-it-works.md      Code walkthrough
-Dockerfile, compose.yaml  Podman setup (no resource limits: the server has 64 GB RAM, many cores)
+Dockerfile, compose.yaml, compose.limited.yaml  Podman setup (unrestricted by default; compose.limited.yaml caps db to 1 CPU / 2 GB RAM)
 pyproject.toml            Pinned deps (base = client; extra `db` = LanceDB + FastAPI)
 src/lancedb_bench/        config, spec, data, goals, server, measure, client, cli, runner, metrics
 scripts/                  load.py, ddl.py, ingest.py, check_setup.py, download.py, make_query_inputs.py, test_goals.py, clean.sh
@@ -40,7 +41,8 @@ podman compose build
 podman compose up -d db
 ./db load cohere                                     # ./db = wrapper script around: podman compose run --rm -T benchmark db ...
 ./db exec 2 ~/ADB/cohere-small-100k/inputs/vector.csv 10
-./db test cohere                                     # measured cycle -> results/test_<dataset>_<time>.csv
+./db test cohere                                     # measured cycle -> results/test_<dataset>_<profile>_<time>.csv
+LIMITED=1 ./db test all --queries 2,4,8,11           # Test Set 2 (1 core, 2 GB RAM via compose.limited.yaml)
 ./db clean
 podman compose exec db python scripts/check_setup.py --dataset cohere
 DATASET=cohere-small-100k podman compose --profile download run --rm download

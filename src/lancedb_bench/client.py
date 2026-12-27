@@ -42,6 +42,12 @@ class Client:
     def loaded(self) -> str | None:
         return self._check(self.http.get("/loaded"))["dataset"]
 
+    def limits(self) -> dict:
+        return self._check(self.http.get("/health")).get("limits", {"cpus": None, "mem_gb": None, "profile": "unrestricted"})
+
+    def disk_mb(self) -> float:
+        return float(self._check(self.http.get("/disk"))["disk_mb"])
+
     def load(self, dataset: str, reset: bool = False) -> dict:
         """`db load`: the db container creates the table and fills it with the dataset's train.csv."""
         return self._check(self.http.post("/load", json={"dataset": dataset, "reset": reset}))

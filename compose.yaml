@@ -27,6 +27,7 @@ x-common: &common
   environment:
     - SERVER_URL=http://db:8000
     - MEASURE_RAM
+    - LOAD_BATCH_ROWS
 
 services:
   db:

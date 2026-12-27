@@ -31,7 +31,7 @@ Design ideas:
 
 | Path | Role |
 |---|---|
-| `compose.yaml`, `Dockerfile` | Podman setup; one Dockerfile, `ROLE=db` (adds LanceDB + FastAPI) or `ROLE=client` |
+| `compose.yaml`, `compose.limited.yaml`, `Dockerfile` | Podman setup; one Dockerfile (`ROLE=db` or `client`), unrestricted default + env-overridable 1-core / 2 GB override |
 | `src/lancedb_bench/config.py` | paths, the dataset registry (`DATASETS`: name -> metric), short names, the loaded-dataset marker |
 | `src/lancedb_bench/spec.py` | the queries 1-12: parameter types, validation, usage text, conversion for the wire |
 | `src/lancedb_bench/data.py` | streaming CSV reading (`pyarrow.csv.open_csv`), ground truth reading |
@@ -72,10 +72,12 @@ load does not block or bloat the web process) and then forgets its cached table 
 
 ## 5. The measured cycle (`db test`)
 
-`runner.run_test` loads the dataset (measured as the `load` step, recording `disk_mb` and load throughput), runs every line of the plan once
-(`--skip-q1` skips Q1; throughput is recorded only for bulk steps `load` and `Q1`), then cleans (`--keep` skips this).
+`runner.run_test` detects the active db container profile from `GET /health` (`cgroup_limits()`: `unrestricted` or e.g. `1cpu_2gb`,
+overridable via `--tag`), loads the dataset (recording post-load `disk_mb` and load throughput), runs the selected lines of the plan once
+(`--queries 2,4,8,11` filters query numbers, `--skip-q1` skips Q1; throughput is recorded only for bulk steps `load` and `Q1`), then cleans
+(recording final pre-clean `disk_mb` right before dropping the table; `--keep` queries `GET /disk` instead).
 For each step the client reads its inputs first (not timed), calls `/measure/start`, times the call, and calls `/measure/stop` to get
-CPU time (and optional peak RAM if `MEASURE_RAM=1`) of the container. It writes `results/test_<dataset>_<time>.csv` and prints a summary.
+CPU time (and optional peak RAM if `MEASURE_RAM=1`) of the container. It writes `results/test_<dataset>_<profile>_<time>.csv` and prints a summary.
 
 ## 6. Limits and decisions
 

@@ -1,0 +1,15 @@
+# Constrained Podman override for Test Set 2 (default: 1 CPU core, 2 GB RAM, swap off).
+# Override DB_CPUS, DB_MEM_LIMIT, or LOAD_BATCH_ROWS at runtime without editing this file:
+#   podman compose -f compose.yaml -f compose.limited.yaml up -d db
+#   LIMITED=1 ./db test all --queries 2,4,8,11
+#   LOAD_BATCH_ROWS=5000 LIMITED=1 ./db test ccnews --queries 2,4,8,11
+
+services:
+  db:
+    cpus: ${DB_CPUS:-1}
+    mem_limit: ${DB_MEM_LIMIT:-2g}
+    memswap_limit: ${DB_MEM_LIMIT:-2g}
+    environment:
+      - SERVER_URL=http://db:8000
+      - MEASURE_RAM
+      - LOAD_BATCH_ROWS=${LOAD_BATCH_ROWS:-10000}

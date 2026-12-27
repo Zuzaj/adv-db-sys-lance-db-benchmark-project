@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from lancedb_bench.config import DB_URI, TABLE_NAME, clear_loaded, get_dataset, loaded_dataset
 from lancedb_bench.goals import GOAL_FUNCTIONS, Context, InvalidParameters, NotReady, check_k_rows, search
-from lancedb_bench.measure import Meter
+from lancedb_bench.measure import Meter, cgroup_limits
 from lancedb_bench.metrics import dir_size_mb
 from lancedb_bench.spec import parse_params
 
@@ -63,7 +63,12 @@ class LoadRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "limits": cgroup_limits()}
+
+
+@app.get("/disk")
+def disk():
+    return {"disk_mb": dir_size_mb(DB_URI)}
 
 
 @app.get("/loaded")
@@ -98,13 +103,14 @@ def load(req: LoadRequest):
 
 @app.post("/clean")
 def clean():
-    """`db clean`: empty the table and drop it from the database."""
+    """`db clean`: record final pre-clean disk size, then empty the table and drop it from the database."""
+    disk_mb = dir_size_mb(DB_URI)
     forget()
     clear_loaded()
     dropped = table_exists()
     if dropped:
         db.drop_table(TABLE_NAME)
-    return {"dropped": TABLE_NAME if dropped else None}
+    return {"dropped": TABLE_NAME if dropped else None, "disk_mb": disk_mb}
 
 
 @app.post("/measure/start")

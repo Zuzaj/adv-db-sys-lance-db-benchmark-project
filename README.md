@@ -125,20 +125,20 @@ Every dataset is loaded into the single table `vectors` with two columns:
 | `db load <dataset>` | fills the single table `vectors` with the dataset's `train.csv` (`scripts/load.py` in the db container: schema, 50,000-row batches, compaction, no index). Replaces any other loaded dataset. Short names: `cohere`, `nytimes`, `ccnews`, `glove` (full names also work) |
 | `db exec <query> <params...>` | runs the query on the data currently in the database (no dataset name) and prints the output |
 | `db clean` | drops the table |
-| `db test <dataset...\|all> [--plan FILE] [--keep] [--skip-q1]` | measured cycle: `load` -> every query of the dataset's `test_plan.txt` once (outputs not printed; `--skip-q1` skips Q1) -> `clean` (`--keep` skips it); prints a summary table and writes `results/test_<dataset>_<time>.csv` |
+| `db test <dataset...\|all> [--plan FILE] [--keep] [--skip-q1] [--queries 2,4,8,11] [--tag NAME]` | measured cycle: `load` -> selected queries of `test_plan.txt` once (outputs not printed; `--queries` filters query numbers, `--skip-q1` skips Q1) -> `clean` (`--keep` skips it); prints a summary table and writes `results/test_<dataset>_<profile>_<time>.csv` |
 
 The test plan (`<dataset folder>/test_plan.txt`, shared by all groups) has one query per line, written as the parameters of `db exec`
 (paths relative to the dataset folder, `#` starts a comment). Our generated plans are in `queries/<dataset>/test_plan.txt` (`--plan`).
 
 Measures per step:
 - **Latency (`time_ms`)**: wall-clock ms on the client clock around the step only (input files are read before the timer starts; one run per step). Includes the HTTP round-trip (`httpx` to FastAPI over Podman loopback), request/response serialization (raw float32 bytes for Q1 `POST /search`, JSON for Q2–Q12), and formatting of returned vectors (~1 ms overhead).
-- **CPU time (`cpu_ms`)**: CPU time of the db container summed over all cores from cgroup `cpu.stat` (`usage_usec` delta; outside a cgroup, process tree CPU time).
+- **CPU time (`cpu_ms`)**: CPU time of the db container summed over all cores from cgroup `cpu.stat` (`usage_usec` delta, same unit as latency; outside a cgroup, process tree CPU time).
 - **Cores (`cores`)**: derived `cpu_ms / time_ms` (average busy cores).
-- **Disk size (`disk_mb`)**: live size of the LanceDB folder (`DB_URI`) after `load` and `optimize(cleanup_older_than=0)`; recorded once per dataset on the `load` row only.
+- **Disk size (`disk_mb`)**: live size of the LanceDB folder (`DB_URI`) after `load` (`optimize(cleanup_older_than=0)`) and again at the very end right before `clean` (empty on `exec` rows).
 - **Throughput (`throughput`)**: bulk steps only — `load` (`rows / s`) and `Q1` (`test vectors / s`), left empty for single queries (`Q2–Q12`) and `clean`.
 - **Optional RAM (`ram_peak_mb`)**: disabled by default (`MEASURE_RAM=0`) as agreed in the updated baseline; set `MEASURE_RAM=1` in the db container to re-enable 50 ms cgroup/process sampling.
 
-Columns: `timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result` (plus `ram_peak_mb` only when `MEASURE_RAM=1`). `result` summarizes what came back (`50 vectors`, `counts ...`, `5 stat lines`, or Q1's `passed (...)` line) without storing the output.
+Columns: `timestamp,profile,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result` (plus `ram_peak_mb` only when `MEASURE_RAM=1`). `profile` is auto-detected from the db container's cgroup limits (`unrestricted` or e.g. `1cpu_2gb`, overridable via `--tag`). `result` summarizes what came back (`50 vectors`, `counts ...`, `5 stat lines`, or Q1's `passed (...)` line) without storing the output.
 
 ### Queries
 
@@ -217,8 +217,14 @@ podman compose up -d db
 ./db exec 1 ~/ADB/cohere-small-100k/test.csv ~/ADB/cohere-small-100k/ground_truth.csv
 ./db clean
 
-# measured cycle: load -> test plan (default: ~/ADB/<dataset>/test_plan.txt) -> clean, results in results/test_<dataset>_<time>.csv
-./db test cohere
+# Test Set 1 (unrestricted): full 12-query cycle -> results/test_<dataset>_unrestricted_<time>.csv
+./db test all
+
+# Test Set 2 (1 core, 2 GB RAM via compose.limited.yaml): selected performance queries -> results/test_<dataset>_1cpu_2gb_<time>.csv
+podman compose down
+LIMITED=1 ./db test all --queries 2,4,8,11
+# Override limits or batch size at runtime if needed (e.g. if ccnews hits OOM):
+# LOAD_BATCH_ROWS=5000 LIMITED=1 ./db test ccnews --queries 2,4,8,11
 
 # the same without the wrapper
 podman compose run --rm benchmark db exec 2 queries/cohere-small-100k/inputs/vector.csv 10

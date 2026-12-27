@@ -42,6 +42,41 @@ def cgroup_mem_bytes() -> int | None:
     return None
 
 
+def cgroup_limits() -> dict:
+    """Active container CPU and memory limits from cgroup v2/v1, plus a short profile tag ('unrestricted' or e.g. '1cpu_2gb')."""
+    cpus: float | None = None
+    text = _read("/sys/fs/cgroup/cpu.max")  # cgroup v2: "<quota> <period>" or "max <period>"
+    if text:
+        parts = text.split()
+        if len(parts) == 2 and parts[0] != "max":
+            quota, period = int(parts[0]), int(parts[1])
+            if quota > 0 and period > 0:
+                cpus = round(quota / period, 2)
+    else:
+        q_txt, p_txt = _read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"), _read("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+        if q_txt and p_txt and int(q_txt) > 0 and int(p_txt) > 0:
+            cpus = round(int(q_txt) / int(p_txt), 2)
+
+    mem_gb: float | None = None
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        m_txt = _read(path)
+        if m_txt:
+            val = m_txt.strip()
+            if val != "max":
+                raw = int(val)
+                if 0 < raw < (1 << 60):  # ignore sentinel "unlimited" values in cgroup v1
+                    mem_gb = round(raw / (1024 ** 3), 2)
+            break
+
+    parts = []
+    if cpus is not None:
+        parts.append(f"{cpus:g}cpu")
+    if mem_gb is not None:
+        parts.append(f"{mem_gb:g}gb")
+    profile = "_".join(parts) if parts else "unrestricted"
+    return {"cpus": cpus, "mem_gb": mem_gb, "profile": profile}
+
+
 def process_cpu_ms() -> float:
     t = psutil.Process().cpu_times()
     return (t.user + t.system + t.children_user + t.children_system) * 1000

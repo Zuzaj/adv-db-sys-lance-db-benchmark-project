@@ -285,22 +285,24 @@ def main() -> None:
             assert (db_dir / "vectors.lance").exists() and not (db_dir / f"{DATASET.replace('-', '_')}.lance").exists(), "one table name for all datasets"
             (data_dir / DATASET / "test_plan.txt").write_text(
                 "# test plan\n1  test.csv ground_truth.csv\n2  inputs/vector.csv 5\n3  inputs/set.csv 5   # set\n"
-                "5  inputs/vector.csv 0.5\n9  inputs/pair.csv\n10 10 14\n11 10 inputs/vector.csv 30\n12 inputs/set.csv 3\n"
+                "4  inputs/set.csv 5\n5  inputs/vector.csv 0.5\n8  inputs/set.csv 0.5\n"
+                "9  inputs/pair.csv\n10 10 14\n11 10 inputs/vector.csv 30\n12 inputs/set.csv 3\n"
             )
             inputs = data_dir / DATASET / "inputs"
             inputs.mkdir()
             for name, rows in (("vector.csv", test[:1]), ("set.csv", test[1:6]), ("pair.csv", test[6:8])):
                 (inputs / name).write_text("\n".join(",".join(f"{float(x):.7g}" for x in r) for r in rows) + "\n")
             out_t = run_cmd(cli + ["test", "cohere"], env)
-            csv_paths = sorted(results_dir.glob(f"test_{DATASET}_*.csv"))
+            csv_paths = sorted(results_dir.glob(f"test_{DATASET}_unrestricted_*.csv"))
             assert len(csv_paths) == 1 and str(csv_paths[0]) in out_t.stdout, out_t.stdout
             with open(csv_paths[0], newline="") as fh:
                 trows = list(csv.DictReader(fh))
-            assert [r["step"] for r in trows] == ["load"] + ["exec"] * 8 + ["clean"], [r["step"] for r in trows]
-            assert all(r["status"] == "ok" for r in trows), trows
+            assert [r["step"] for r in trows] == ["load"] + ["exec"] * 10 + ["clean"], [r["step"] for r in trows]
+            assert all(r["status"] == "ok" and r["profile"] == "unrestricted" for r in trows), trows
             assert all(float(r["time_ms"]) > 0 and float(r["cpu_ms"]) >= 0 for r in trows)
             assert all("ram_peak_mb" not in r for r in trows), "RAM measurement should be disabled by default"
-            assert float(trows[0]["disk_mb"]) > 0 and all(r["disk_mb"] == "" for r in trows[1:]), "disk_mb should be recorded on load only"
+            assert float(trows[0]["disk_mb"]) > 0 and float(trows[-1]["disk_mb"]) > 0, "disk_mb should be recorded on load and right before clean"
+            assert all(r["disk_mb"] == "" for r in trows[1:-1]), "disk_mb should be empty on exec rows"
             q1_row = next(r for r in trows if r["step"] == "exec" and r["query"] == "1")
             assert round(float(q1_row["throughput"]) * float(q1_row["time_ms"]) / 1000) == N_TEST, q1_row
             assert all(r["throughput"] == "" for r in trows if r["step"] == "exec" and r["query"] != "1"), "throughput should be empty for single queries Q2-Q12"
@@ -311,11 +313,19 @@ def main() -> None:
             assert all(res[q] for q in res), res
             assert not list(db_dir.glob("*.lance")), "db test did not clean"
             run_cmd(cli + ["test", "cohere", "--skip-q1"], env)
-            csv_paths2 = sorted(results_dir.glob(f"test_{DATASET}_*.csv"))
+            csv_paths2 = sorted(results_dir.glob(f"test_{DATASET}_unrestricted_*.csv"))
             with open(csv_paths2[-1], newline="") as fh:
                 srows = list(csv.DictReader(fh))
-            assert all(r["query"] != "1" for r in srows) and len(srows) == 9, srows  # load + 7 queries + clean
-            print(f"  PASS: clean, load, exec on empty db (exit 1), db test (+ --skip-q1) -> {csv_paths[0].name}")
+            assert all(r["query"] != "1" for r in srows) and len(srows) == 11, srows  # load + 9 queries + clean
+            run_cmd(cli + ["test", "cohere", "--queries", "2,4,8,11", "--tag", "1cpu_2gb"], env)
+            lim_paths = sorted(results_dir.glob(f"test_{DATASET}_1cpu_2gb_*.csv"))
+            assert len(lim_paths) == 1, lim_paths
+            with open(lim_paths[0], newline="") as fh:
+                lrows = list(csv.DictReader(fh))
+            assert [r["query"] for r in lrows if r["step"] == "exec"] == ["2", "4", "8", "11"], lrows
+            assert all(r["profile"] == "1cpu_2gb" for r in lrows) and float(lrows[-1]["disk_mb"]) > 0
+            run_cmd(cli + ["test", "cohere", "--queries", "99"], env, expect_code=2)
+            print(f"  PASS: clean, load, exec on empty db (exit 1), db test (+ --skip-q1, --queries, --tag) -> {csv_paths[0].name}")
         except Exception:
             log_fh.flush()
             if server_log.exists():
