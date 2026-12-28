@@ -1,12 +1,15 @@
-# Constrained Podman override for Test Set 2 (default: 1 CPU core, 2 GB RAM, swap off).
-# Override DB_CPUS, DB_MEM_LIMIT, or LOAD_BATCH_ROWS at runtime without editing this file:
-#   podman compose -f compose.yaml -f compose.limited.yaml up -d db
-#   LIMITED=1 ./db test all --queries 2,4,8,11
-#   LOAD_BATCH_ROWS=5000 LIMITED=1 ./db test ccnews --queries 2,4,8,11
+# Constrained Podman override for Test Set 2 (default: 1 CPU core via taskset, 2 GB RAM, swap off).
+# Rootless Podman on the course server delegates [memory pids] but not [cpu], so CPU is capped via `taskset -c 0`
+# (inherited by all LanceDB threads and child processes) while RAM/swap are enforced via Podman cgroup v2.
+#
+# Override DB_CPU_CORE, DB_MEM_LIMIT, or LOAD_BATCH_ROWS at runtime without editing this file:
+#   podman compose down
+#   LIMITED=1 ./db test all --queries 1,2,4,8,11
+#   LOAD_BATCH_ROWS=5000 LIMITED=1 ./db test ccnews --queries 1,2,4,8,11
 
 services:
   db:
-    cpus: ${DB_CPUS:-1}
+    command: taskset -c ${DB_CPU_CORE:-0} uvicorn lancedb_bench.server:app --host 0.0.0.0 --port 8000 --workers 1
     mem_limit: ${DB_MEM_LIMIT:-2g}
     memswap_limit: ${DB_MEM_LIMIT:-2g}
     environment:

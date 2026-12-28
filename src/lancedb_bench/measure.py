@@ -56,6 +56,11 @@ def cgroup_limits() -> dict:
         q_txt, p_txt = _read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"), _read("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
         if q_txt and p_txt and int(q_txt) > 0 and int(p_txt) > 0:
             cpus = round(int(q_txt) / int(p_txt), 2)
+    if cpus is None and hasattr(os, "sched_getaffinity"):
+        allowed = len(os.sched_getaffinity(0))
+        total = os.cpu_count() or allowed
+        if 0 < allowed < total:
+            cpus = float(allowed)
 
     mem_gb: float | None = None
     for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
