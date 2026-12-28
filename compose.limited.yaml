@@ -14,5 +14,5 @@ services:
     memswap_limit: ${DB_MEM_LIMIT:-2g}
     environment:
       - SERVER_URL=http://db:8000
-      - MEASURE_RAM
+      - MEASURE_RAM=${MEASURE_RAM:-0}
       - LOAD_BATCH_ROWS=${LOAD_BATCH_ROWS:-10000}

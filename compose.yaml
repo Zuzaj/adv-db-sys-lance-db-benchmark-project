@@ -26,8 +26,8 @@ x-common: &common
     - label=disable
   environment:
     - SERVER_URL=http://db:8000
-    - MEASURE_RAM
-    - LOAD_BATCH_ROWS
+    - MEASURE_RAM=${MEASURE_RAM:-0}
+    - LOAD_BATCH_ROWS=${LOAD_BATCH_ROWS:-50000}
 
 services:
   db:
