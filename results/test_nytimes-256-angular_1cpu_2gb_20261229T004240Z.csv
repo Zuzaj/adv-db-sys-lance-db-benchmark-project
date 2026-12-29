@@ -1,0 +1,8 @@
+timestamp,profile,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,load,,train.csv,26859.034,27250.7,1.01,283.81,10797.1,ok,
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,exec,1,test.csv ground_truth.csv,6043853.967,6059587.8,1.0,,1.7,ok,"passed (9991/9991 queries match exactly, recall@1000=0.999865, ties=1345, max_dist_err=8.9e-07, undefined=9)"
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,exec,2,inputs/vector.csv 10,592.613,584.7,0.99,,,ok,10 vectors
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,exec,4,inputs/set.csv 20,2765.735,2729.7,0.99,,,ok,20 vectors
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,exec,8,inputs/set.csv 0.754244,2719.024,2864.9,1.05,,,ok,5 stat lines
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,exec,11,100 inputs/vector.csv 200,115082.194,117114.7,1.02,,,ok,42 vectors
+20261229T004240Z,1cpu_2gb,nytimes-256-angular,clean,,,48.362,47.4,0.98,283.81,,ok,

@@ -1,0 +1,8 @@
+timestamp,profile,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result
+20261228T141437Z,unrestricted,glove-200-angular,load,,train.csv,76875.765,83325.9,1.08,905.69,15395.2,ok,
+20261228T141437Z,unrestricted,glove-200-angular,exec,1,test.csv ground_truth.csv,9225685.546,20757800.8,2.25,,1.1,ok,"passed (10000/10000 queries match exactly, recall@100=0.999999, ties=1, max_dist_err=3.3e-07, undefined=0)"
+20261228T141437Z,unrestricted,glove-200-angular,exec,2,inputs/vector.csv 10,936.782,2032.2,2.17,,,ok,10 vectors
+20261228T141437Z,unrestricted,glove-200-angular,exec,4,inputs/set.csv 20,4838.577,10671.9,2.21,,,ok,20 vectors
+20261228T141437Z,unrestricted,glove-200-angular,exec,8,inputs/set.csv 0.650985,4554.031,10405.9,2.28,,,ok,5 stat lines
+20261228T141437Z,unrestricted,glove-200-angular,exec,11,100 inputs/vector.csv 200,181666.139,415602.0,2.29,,,ok,16 vectors
+20261228T141437Z,unrestricted,glove-200-angular,clean,,,128.317,125.5,0.98,905.69,,ok,

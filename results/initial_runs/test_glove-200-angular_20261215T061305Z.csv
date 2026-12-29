@@ -1,0 +1,15 @@
+timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status,result
+20261215T061305Z,glove-200-angular,load,,train.csv,76865.67,83608.2,1.09,2022.0,15397.2,ok,
+20261215T061305Z,glove-200-angular,exec,1,test.csv ground_truth.csv,10717641.764,22340833.5,2.08,3391.1,0.9,ok,"passed (10000/10000 queries match exactly, recall@100=0.999999, ties=1, max_dist_err=3.3e-07, undefined=0)"
+20261215T061305Z,glove-200-angular,exec,2,inputs/vector.csv 10,1050.391,2184.1,2.08,3254.4,1.0,ok,10 vectors
+20261215T061305Z,glove-200-angular,exec,3,inputs/set.csv 10,5416.429,11313.4,2.09,3283.9,0.9,ok,50 vectors
+20261215T061305Z,glove-200-angular,exec,4,inputs/set.csv 20,5388.084,11221.1,2.08,3293.2,0.9,ok,20 vectors
+20261215T061305Z,glove-200-angular,exec,5,inputs/vector.csv 0.650985,1130.704,2271.6,2.01,3317.5,0.9,ok,50 vectors
+20261215T061305Z,glove-200-angular,exec,6,inputs/set.csv 0.650985,5504.21,11389.6,2.07,3344.8,0.9,ok,"counts 27,42,91,62,43; 265 vectors"
+20261215T061305Z,glove-200-angular,exec,7,inputs/vector.csv 0.63932 0.655744,1129.147,2291.6,2.03,3290.7,0.9,ok,40 vectors
+20261215T061305Z,glove-200-angular,exec,8,inputs/set.csv 0.650985,5364.769,11237.9,2.09,3327.6,0.9,ok,5 stat lines
+20261215T061305Z,glove-200-angular,exec,9,inputs/pair.csv,1103.972,2280.5,2.07,3309.2,0.9,ok,1 vector
+20261215T061305Z,glove-200-angular,exec,10,100 109,14.571,17.1,1.17,3121.2,68.6,ok,10 vectors
+20261215T061305Z,glove-200-angular,exec,11,100 inputs/vector.csv 200,214959.619,450726.0,2.1,3403.3,0.0,ok,16 vectors
+20261215T061305Z,glove-200-angular,exec,12,inputs/set.csv 10,5344.397,11206.1,2.1,3328.0,0.9,ok,1 vector
+20261215T061305Z,glove-200-angular,clean,,,99.369,97.3,0.98,3179.8,,ok,

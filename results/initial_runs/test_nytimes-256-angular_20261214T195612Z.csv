@@ -1,0 +1,15 @@
+timestamp,dataset,step,query,params,time_ms,cpu_ms,cores,ram_peak_mb,throughput,status,result
+20261214T195612Z,nytimes-256-angular,load,,train.csv,27303.675,30218.0,1.11,11134.1,10621.3,ok,
+20261214T195612Z,nytimes-256-angular,exec,1,test.csv ground_truth.csv,4247620.501,7800674.6,1.84,10106.7,2.4,ok,"passed (9991/9991 queries match exactly, recall@1000=0.999865, ties=1345, max_dist_err=8.9e-07, undefined=9)"
+20261214T195612Z,nytimes-256-angular,exec,2,vector.csv 10,418.343,744.1,1.78,9780.4,2.4,ok,10 vectors
+20261214T195612Z,nytimes-256-angular,exec,3,set.csv 10,1904.047,3681.8,1.93,9798.4,2.6,ok,50 vectors
+20261214T195612Z,nytimes-256-angular,exec,4,set.csv 20,1871.686,3623.2,1.94,9798.3,2.7,ok,20 vectors
+20261214T195612Z,nytimes-256-angular,exec,5,vector.csv 0.754244,435.221,969.4,2.23,9807.7,2.3,ok,50 vectors
+20261214T195612Z,nytimes-256-angular,exec,6,set.csv 0.754244,1992.35,3777.4,1.9,9812.8,2.5,ok,"counts 23,72,37,78,91; 301 vectors"
+20261214T195612Z,nytimes-256-angular,exec,7,vector.csv 0.740467 0.758254,408.537,781.1,1.91,9757.6,2.4,ok,40 vectors
+20261214T195612Z,nytimes-256-angular,exec,8,set.csv 0.754244,1926.998,3719.5,1.93,9792.2,2.6,ok,5 stat lines
+20261214T195612Z,nytimes-256-angular,exec,9,pair.csv,380.368,744.8,1.96,9790.5,2.6,ok,1 vector
+20261214T195612Z,nytimes-256-angular,exec,10,100 109,11.828,12.7,1.07,9602.1,84.5,ok,10 vectors
+20261214T195612Z,nytimes-256-angular,exec,11,100 vector.csv 200,75975.65,148566.2,1.96,9937.5,0.0,ok,42 vectors
+20261214T195612Z,nytimes-256-angular,exec,12,set.csv 10,1858.843,3603.4,1.94,9869.6,2.7,ok,1 vector
+20261214T195612Z,nytimes-256-angular,clean,,,34.278,34.2,1.0,9726.1,,ok,
