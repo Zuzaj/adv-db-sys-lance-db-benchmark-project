@@ -46,7 +46,7 @@ Design ideas:
 | `scripts/download.py` | fetches datasets from Hugging Face (`zuzaj/ADB`) |
 | `scripts/make_query_inputs.py` | generates `queries/<dataset>/` |
 | `scripts/test_goals.py` | end-to-end test on synthetic data |
-| `scripts/clean.sh` | stops the containers, deletes `db/` and `results/*.csv` |
+| `scripts/clean.sh` | stops the containers, deletes `lancedb_data/` (keeps `results/` and `data/`) |
 
 ## 3. Loading (`db load`)
 

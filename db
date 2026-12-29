@@ -4,7 +4,7 @@
 #   ./db exec 2 ~/ADB/cohere-small-100k/inputs/vector.csv 10
 #   ./db clean
 #   ./db test cohere
-#   LIMITED=1 ./db test all --queries 2,4,8,11    # uses compose.limited.yaml (1 core, 2 GB RAM)
+#   LIMITED=1 ./db test all # uses compose.limited.yaml (1 core, 2 GB RAM)
 # The database container starts on its own if it is not running.
 #
 # File arguments are translated to container paths: files under the dataset folder (DATA_HOST, default ~/ADB
