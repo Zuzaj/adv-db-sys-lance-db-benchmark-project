@@ -17,25 +17,18 @@ HF_REPO = os.getenv("HF_REPO", "zuzaj/ADB")
 
 # Dataset name (= folder name in the Hugging Face repo) -> LanceDB distance type. To add a dataset, add a line here.
 # The CSVs carry no metric, so this is the single place that decides it (scripts/check_setup.py verifies it).
-BASELINE_DATASETS = {
+DATASETS = {
     "cohere-small-100k": "cosine",
     "nytimes-256-angular": "cosine",  # angular = cosine
     "glove-200-angular": "cosine",  # angular = cosine
     "ccnews-nomic-768-normalized": "cosine",  # normalized vectors: cosine, dot and L2 rank alike
 }
-EXTRA_DATASETS = {
-    "pubmed-arxiv": "cosine",  # not in the shared 4-dataset server repo; still runnable explicitly
-    "uform-wiki-1m": "cosine",  # skipped in main baseline (only 10 ground-truth neighbors); still runnable explicitly
-}
-DATASETS = {**BASELINE_DATASETS, **EXTRA_DATASETS}
 # Short names agreed in class for `db load` / `db test` (the full folder names work too)
 ALIASES = {
     "cohere": "cohere-small-100k",
     "nytimes": "nytimes-256-angular",
     "ccnews": "ccnews-nomic-768-normalized",
     "glove": "glove-200-angular",
-    "pubmed": "pubmed-arxiv",
-    "uform": "uform-wiki-1m",
 }
 TABLE_NAME = "vectors"  # one table name for every dataset; `db exec` always reads this table
 
@@ -121,14 +114,14 @@ def get_dataset(name: str | None = None) -> Dataset:
 
 
 def select_datasets(name: str | None) -> list[Dataset]:
-    """`all` selects the 4 baseline datasets; otherwise the named one (default: $DATASET or DEFAULT_DATASET)."""
+    """`all` selects the 4 datasets; otherwise the named one (default: $DATASET or DEFAULT_DATASET)."""
     if (name or os.getenv("DATASET")) == "all":  # loaded one after another: the single table holds the last one
-        return [Dataset(n) for n in BASELINE_DATASETS]
+        return [Dataset(n) for n in DATASETS]
     return [get_dataset(name)]
 
 
 def add_dataset_arg(parser) -> None:
     parser.add_argument(
         "--dataset", default=None,
-        help=f"dataset name or 'all' (baseline 4; default: $DATASET or {DEFAULT_DATASET}); known: {', '.join(DATASETS)}",
+        help=f"dataset name or 'all' (all 4; default: $DATASET or {DEFAULT_DATASET}); known: {', '.join(DATASETS)}",
     )

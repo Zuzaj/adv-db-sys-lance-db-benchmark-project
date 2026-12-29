@@ -3,7 +3,7 @@
 Group 07: Zuzanna Jarlaczyńska, Tomasz Strycharz. Course: Advanced Database Systems 2026.
 
 Vector-search benchmark of **LanceDB** (open-source, embedded) on four shared datasets (`cohere-small-100k`, `nytimes-256-angular`,
-`glove-200-angular`, `ccnews-nomic-768-normalized`; `pubmed-arxiv` and `uform-wiki-1m` remain in `EXTRA_DATASETS` outside `all`).
+`glove-200-angular`, `ccnews-nomic-768-normalized`).
 The database runs in its own container behind a stateless HTTP wrapper, and a separate client container runs the agreed
 `db load | exec | clean | test` commands, as agreed in class for all databases, embedded ones included. Containers are run with **Podman**.
 

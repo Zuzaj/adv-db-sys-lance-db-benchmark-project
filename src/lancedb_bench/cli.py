@@ -7,7 +7,7 @@
                                        load -> every query of the test plan once (output not printed) -> clean, measured;
                                        prints a summary of the performance measures and the path of the results CSV
 
-Datasets: cohere, nytimes, ccnews, glove (short names; the full folder names work too, also pubmed and uform).
+Datasets: cohere, nytimes, ccnews, glove (short names; the full folder names work too).
 Input vectors are files, one vector per line, comma-separated numbers; query output goes to stdout (one stored vector per
 line, comma-separated float32 numbers, nearest first, unless the query says otherwise), notes and errors to stderr.
 Exit code: 0 success, 2 invalid parameters, 1 any other failure. The server comes from $SERVER_URL.
@@ -66,17 +66,16 @@ def cmd_clean(client: Client, argv: list[str]) -> int:
 
 
 def cmd_test(client: Client, argv: list[str]) -> int:
-    from lancedb_bench.config import BASELINE_DATASETS
     from lancedb_bench.runner import parse_query_filter, print_summary, run_test
     p = argparse.ArgumentParser(prog="db test", description="load -> queries of the test plan -> clean, measured.")
-    p.add_argument("datasets", nargs="+", help="`all` (4 baseline datasets) or dataset names")
+    p.add_argument("datasets", nargs="+", help="`all` (all 4 datasets) or dataset names")
     p.add_argument("--plan", help="test plan file (default: <dataset folder>/test_plan.txt)")
     p.add_argument("--keep", action="store_true", help="skip the final clean (the dataset stays loaded)")
     p.add_argument("--skip-q1", action="store_true", help="skip query 1 (ground-truth check) when re-timing large datasets")
     p.add_argument("--queries", help="comma-separated query numbers to run from the plan (e.g. 2,4,8,11)")
     p.add_argument("--tag", help="profile label for CSV filename and column (default: auto-detected from db cgroup limits)")
     a = p.parse_args(argv)
-    datasets = [Dataset(n) for n in BASELINE_DATASETS] if [d.lower() for d in a.datasets] == ["all"] else [dataset_arg(d) for d in a.datasets]
+    datasets = [Dataset(n) for n in DATASETS] if [d.lower() for d in a.datasets] == ["all"] else [dataset_arg(d) for d in a.datasets]
     if a.plan and len(datasets) > 1:
         raise InvalidParameters("--plan works with one dataset only")
     queries = parse_query_filter(a.queries) if a.queries else None
