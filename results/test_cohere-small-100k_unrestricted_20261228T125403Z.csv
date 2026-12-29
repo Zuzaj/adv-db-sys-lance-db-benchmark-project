@@ -1,0 +1,8 @@
+timestamp,profile,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result
+20261228T125403Z,unrestricted,cohere-small-100k,load,,train.csv,27646.552,30450.1,1.1,293.16,3617.1,ok,
+20261228T125403Z,unrestricted,cohere-small-100k,exec,1,test.csv ground_truth.csv,320966.394,757668.8,2.36,,3.1,ok,"passed (1000/1000 queries match exactly, recall@1000=0.999998, ties=2, max_dist_err=6.7e-07, undefined=0)"
+20261228T125403Z,unrestricted,cohere-small-100k,exec,2,inputs/vector.csv 10,321.272,709.2,2.21,,,ok,10 vectors
+20261228T125403Z,unrestricted,cohere-small-100k,exec,4,inputs/set.csv 20,1549.078,3959.5,2.56,,,ok,20 vectors
+20261228T125403Z,unrestricted,cohere-small-100k,exec,8,inputs/set.csv 0.235341,1552.183,3658.4,2.36,,,ok,5 stat lines
+20261228T125403Z,unrestricted,cohere-small-100k,exec,11,2000 inputs/vector.csv 200,65283.241,155665.8,2.38,,,ok,6 vectors
+20261228T125403Z,unrestricted,cohere-small-100k,clean,,,44.5,44.0,0.99,293.16,,ok,

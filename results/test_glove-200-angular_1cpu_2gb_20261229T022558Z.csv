@@ -1,0 +1,8 @@
+timestamp,profile,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result
+20261229T022558Z,1cpu_2gb,glove-200-angular,load,,train.csv,78534.329,79930.0,1.02,905.7,15070.0,ok,
+20261229T022558Z,1cpu_2gb,glove-200-angular,exec,1,test.csv ground_truth.csv,11515505.818,11570120.8,1.0,,0.8684,ok,"passed (10000/10000 queries match exactly, recall@100=0.999999, ties=1, max_dist_err=3.3e-07, undefined=0)"
+20261229T022558Z,1cpu_2gb,glove-200-angular,exec,2,inputs/vector.csv 10,1528.415,1097.1,0.72,,,ok,10 vectors
+20261229T022558Z,1cpu_2gb,glove-200-angular,exec,4,inputs/set.csv 20,6708.344,5946.0,0.89,,,ok,20 vectors
+20261229T022558Z,1cpu_2gb,glove-200-angular,exec,8,inputs/set.csv 0.650985,5819.909,5765.6,0.99,,,ok,5 stat lines
+20261229T022558Z,1cpu_2gb,glove-200-angular,exec,11,100 inputs/vector.csv 200,232346.49,236461.5,1.02,,,ok,16 vectors
+20261229T022558Z,1cpu_2gb,glove-200-angular,clean,,,340.976,131.2,0.38,905.7,,ok,

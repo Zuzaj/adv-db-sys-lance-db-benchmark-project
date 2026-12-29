@@ -1,0 +1,8 @@
+timestamp,profile,dataset,step,query,params,time_ms,cpu_ms,cores,disk_mb,throughput,status,result
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,load,,train.csv,114445.34,116712.3,1.02,1452.23,4328.1,ok,
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,exec,1,test.csv ground_truth.csv,17194909.983,4470038.5,0.26,,0.0582,ok,"passed (1000/1000 queries match exactly, recall@100=0.999960, ties=4, max_dist_err=3.6e-07, undefined=0)"
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,exec,2,inputs/vector.csv 10,25113.929,4888.6,0.19,,,ok,10 vectors
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,exec,4,inputs/set.csv 20,81627.385,23251.3,0.28,,,ok,20 vectors
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,exec,8,inputs/set.csv 0.25719,81608.872,22899.9,0.28,,,ok,5 stat lines
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,exec,11,100 inputs/vector.csv 200,5915009.896,1038876.8,0.18,,,ok,10 vectors
+20261228T181224Z,1cpu_2gb,ccnews-nomic-768-normalized,clean,,,201.992,198.1,0.98,1452.23,,ok,
