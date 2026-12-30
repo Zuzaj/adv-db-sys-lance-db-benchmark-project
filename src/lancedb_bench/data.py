@@ -58,6 +58,16 @@ def stream_vectors(path, batch_rows: int = 10_000, max_rows: int | None = None) 
         yield flush()
 
 
+def count_rows(path) -> int:
+    """Number of data rows of an `id,vector` CSV, streaming the id column only."""
+    reader = pacsv.open_csv(
+        path,
+        read_options=pacsv.ReadOptions(block_size=BLOCK_SIZE),
+        convert_options=pacsv.ConvertOptions(include_columns=["id"]),
+    )
+    return sum(batch.num_rows for batch in reader)
+
+
 def read_queries(path, n: int) -> tuple[np.ndarray, np.ndarray]:
     """First n rows of test.csv as (ids, vectors)."""
     parts = list(stream_vectors(path, max_rows=n))

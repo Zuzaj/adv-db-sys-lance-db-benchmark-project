@@ -11,7 +11,6 @@ Usage:
   uv run python scripts/test_goals.py
 """
 import csv
-import json
 import os
 import socket
 import subprocess
@@ -67,13 +66,6 @@ def write_synthetic_dataset(data_dir: Path) -> tuple[np.ndarray, np.ndarray]:
                 nbr = int(order[q, r])
                 w.writerow([q, r, nbr, f"{float(dists[q, nbr]):.8f}"])
 
-    manifest = {
-        "train_rows": N_TRAIN,
-        "queries": N_TEST,
-        "dimension": DIM,
-        "neighbors_per_query": K_TRUTH,
-    }
-    (ds_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return train, test
 
 

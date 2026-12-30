@@ -1,7 +1,7 @@
 """Paths and per-dataset settings.
 
 The db container mounts a read-only `/data` (DATA_DIR) with one folder per dataset, exactly as in the Hugging Face
-repo HF_REPO: `<dataset>/{train.csv, test.csv, ground_truth.csv, manifest.json}` (scripts/download.py fetches them
+repo HF_REPO: `<dataset>/{train.csv, test.csv, ground_truth.csv}` (scripts/download.py fetches them
 into ./data). The scripts and the benchmark run in the db container; the client container only sends goals
 (`db <goal> <params...>`) to it over HTTP and has no data.
 """
@@ -60,7 +60,10 @@ def clear_loaded() -> None:
 
 DEFAULT_DATASET = "glove-200-angular"  # default of the helper scripts (the `db` commands always name the dataset)
 
-DATASET_FILES = ["train.csv", "test.csv", "ground_truth.csv", "manifest.json"]
+DATASET_FILES = [
+    "train.csv", "test.csv", "ground_truth.csv",
+    "test_plan.txt", "inputs/vector.csv", "inputs/pair.csv", "inputs/set.csv",  # queries of `db exec` / `db test`
+]
 LOAD_BATCH_ROWS = int(os.getenv("LOAD_BATCH_ROWS", 50_000))
 RANDOM_SEED = int(os.getenv("RANDOM_SEED", 42))
 
@@ -92,10 +95,6 @@ class Dataset:
     @property
     def truth_path(self) -> Path:
         return self.dir / "ground_truth.csv"
-
-    @property
-    def manifest_path(self) -> Path:
-        return self.dir / "manifest.json"
 
     @property
     def table(self) -> str:

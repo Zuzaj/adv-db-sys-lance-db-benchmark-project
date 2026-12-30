@@ -3,6 +3,7 @@
 One test plan per dataset, `<dataset>/test_plan.txt`, with one query per line written as the parameters of `db exec`
 (`db test cohere --plan queries/cohere-small-100k/test_plan.txt`). The official shared inputs and plans are on the benchmark server
 (`~/ADB/<dataset>/inputs/{vector,pair,set}.csv`, `~/ADB/<dataset>/test_plan.txt`): use those for results that are compared across teams.
+These local plans and inputs are also published with the datasets on Hugging Face (`zuzaj/ADB`), and `scripts/download.py` fetches them.
 Regenerate everything with `uv run python scripts/make_query_inputs.py` (needs `data/<dataset>/test.csv` and `train.csv`; takes a few minutes).
 
 **Input files** (one vector per line, comma-separated, no brackets). Query 1 uses `test.csv` and `ground_truth.csv`; the inputs of the

@@ -2,20 +2,19 @@
 
   podman compose run --rm db python scripts/check_setup.py --dataset cohere   (after `db load cohere`)
 
-Verifies, in order: the dataset files exist; the table matches the manifest (row count, dimension); there is no index
+Verifies, in order: the dataset files exist; the table matches train.csv (row count, dimension); there is no index
 (the agreed rule: LanceDB runs without one, every search is an exact flat scan); the search reproduces the ground truth (this
 catches a wrong metric or id mapping; pass --all-queries to verify the whole test set); and active goals 2-12 give sensible answers (using the first test vectors as inputs).
 Exit code is 1 if anything FAILs.
 """
 import argparse
-import json
 import sys
 
 import lancedb
 import numpy as np
 
 from lancedb_bench.config import DB_URI, add_dataset_arg, loaded_dataset, select_datasets
-from lancedb_bench.data import read_ground_truth, read_queries
+from lancedb_bench.data import count_rows, read_ground_truth, read_queries
 from lancedb_bench.goals import (
     Context,
     fmt_vector,
@@ -43,24 +42,26 @@ def check(db, ds, n_queries: int | None) -> bool:
         print(f"  [{status:4}] {label}" + (f": {detail}" if detail else ""))
         return status != "FAIL"
 
-    missing = [p.name for p in (ds.train_path, ds.test_path, ds.truth_path, ds.manifest_path) if not p.exists()]
+    missing = [p.name for p in (ds.train_path, ds.test_path, ds.truth_path) if not p.exists()]
     if missing:
         return report("FAIL", "dataset files", f"missing in {ds.dir}: {', '.join(missing)} (scripts/download.py --dataset {ds.name})")
-    report("PASS", "dataset files", "train.csv, test.csv, ground_truth.csv, manifest.json present")
-    manifest = json.loads(ds.manifest_path.read_text())
+    report("PASS", "dataset files", "train.csv, test.csv, ground_truth.csv present")
 
     if ds.table not in list(db.list_tables().tables):
         return report("FAIL", "table", "not in the database: run `db load <dataset>`")
     if loaded_dataset() != ds.name:
         return report("FAIL", "table", f"the table holds {loaded_dataset() or 'no dataset'}, not {ds.name}: run `db load {ds.name}` first")
     ctx = Context.open(db, ds)
-    ok &= report(*(("PASS", "rows", str(ctx.rows)) if ctx.rows == manifest["train_rows"] else ("FAIL", "rows", f"table has {ctx.rows}, manifest says {manifest['train_rows']}")))
-    ok &= report(*(("PASS", "dimension", str(ctx.dim)) if ctx.dim == manifest["dimension"] else ("FAIL", "dimension", f"table has {ctx.dim}, manifest says {manifest['dimension']}")))
+    rows = count_rows(ds.train_path)
+    ok &= report(*(("PASS", "rows", str(ctx.rows)) if ctx.rows == rows else ("FAIL", "rows", f"table has {ctx.rows}, train.csv has {rows}")))
+    dim = read_queries(ds.test_path, 1)[1].shape[1]
+    ok &= report(*(("PASS", "dimension", str(ctx.dim)) if ctx.dim == dim else ("FAIL", "dimension", f"table has {ctx.dim}, test.csv has {dim}")))
 
     indexes = ctx.table.list_indices()
     ok &= report(*(("PASS", "no index", "exact flat scan") if not indexes else ("FAIL", "no index", f"found {[i.name for i in indexes]}: the agreed rule is no index")))
 
-    n = manifest["queries"] if n_queries is None else min(n_queries, manifest["queries"])
+    total = count_rows(ds.test_path)
+    n = total if n_queries is None else min(n_queries, total)
     queries = read_queries(ds.test_path, n)[1]
     truth, truth_dists = read_ground_truth(ds.truth_path, n)
     k = 10

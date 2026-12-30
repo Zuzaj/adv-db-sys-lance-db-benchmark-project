@@ -1,6 +1,6 @@
 """Download the prepared datasets from Hugging Face into one folder per dataset, the layout mounted as /data:
 
-  <dest>/<dataset>/{train.csv, test.csv, ground_truth.csv, manifest.json}
+  <dest>/<dataset>/{train.csv, test.csv, ground_truth.csv, test_plan.txt, inputs/{vector,pair,set}.csv}
 
 Files that already exist are not downloaded again. Prints file size and SHA-256 checksum for every file.
 Run via `podman compose --profile download run --rm download` or on the host with `uv run python scripts/download.py`.

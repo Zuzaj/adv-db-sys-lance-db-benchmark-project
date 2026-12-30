@@ -45,17 +45,24 @@ for a in "$@"; do
 done
 
 cd "$repo"   # after the arguments are translated: relative file arguments are relative to where you run db
-db_container="${COMPOSE_PROJECT_NAME}_db_1"
-if ! podman ps --format '{{.Names}}' | grep -qx "$db_container"; then
+# podman-compose names the container <project>_db_1, docker-compose (behind `podman compose`) <project>-db-1
+find_db() { podman ps --format '{{.Names}}' | grep -x "${COMPOSE_PROJECT_NAME}[_-]db[_-]1" | head -n 1 || true; }
+db_container=$(find_db)
+if [ -z "$db_container" ]; then
   "${compose[@]}" up -d db >&2
+  db_container=$(find_db)
+  if [ -z "$db_container" ]; then
+    echo "db: the database container did not start (see: podman ps -a)" >&2
+    exit 1
+  fi
 else
   cur_mem=$(podman inspect -f '{{.HostConfig.Memory}}' "$db_container" 2>/dev/null || echo 0)
   if [ "$limited" = 1 ] && [ "${cur_mem:-0}" = 0 ]; then
-    echo "db: $db_container is already running without a memory limit; run \`podman compose down\` before LIMITED=1" >&2
+    echo "db: $db_container is already running without a memory limit; run \`podman compose -p $COMPOSE_PROJECT_NAME down\` before LIMITED=1" >&2
     exit 1
   fi
   if [ "$limited" = 0 ] && [ "${cur_mem:-0}" != 0 ]; then
-    echo "db: $db_container is running with a memory limit (${cur_mem} B); run \`podman compose down\` before an unrestricted run" >&2
+    echo "db: $db_container is running with a memory limit (${cur_mem} B); run \`podman compose -p $COMPOSE_PROJECT_NAME down\` before an unrestricted run" >&2
     exit 1
   fi
 fi

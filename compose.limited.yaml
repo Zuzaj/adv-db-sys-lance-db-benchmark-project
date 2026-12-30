@@ -1,6 +1,6 @@
-# Constrained Podman override for Test Set 2 (default: 1 CPU core via taskset, 2 GB RAM, swap off).
+# Constrained Podman override for Test Set 2 (default: 1 CPU core via taskset, 2 GB RAM).
 # Rootless Podman on the course server delegates [memory pids] but not [cpu], so CPU is capped via `taskset -c 0`
-# (inherited by all LanceDB threads and child processes) while RAM/swap are enforced via Podman cgroup v2.
+# (inherited by all LanceDB threads and child processes) while RAM is enforced via Podman cgroup v2.
 #
 # Override DB_CPU_CORE, DB_MEM_LIMIT, or LOAD_BATCH_ROWS at runtime without editing this file:
 #   podman compose down
