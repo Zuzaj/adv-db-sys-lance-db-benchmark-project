@@ -156,8 +156,7 @@ DATASET=cohere-small-100k podman compose -p lancedb07 --profile download run --r
 ```
 
 For the other datasets use `nytimes-256-angular`, `glove-200-angular`, `ccnews-nomic-768-normalized` or `all`. Files that are
-already there are not downloaded again. The downloaded test plan lists all 12 queries, so `db test` needs `--queries` to run only the
-five measured ones (section 9.2).
+already there are not downloaded again. The downloaded test plan lists all 12 queries.
 
 **Step 5. Load the data and run a first query.** `db` starts the database container by itself:
 
@@ -170,15 +169,7 @@ The first command should end with
 `loaded: cohere-small-100k (100000 vectors, dimension 768, 293.16 MB on disk)`. The second prints three lines, each one a
 vector of 768 numbers. Messages such as `Executing external compose provider` are normal.
 
-**Step 6. Check the whole setup** (optional, needs the loaded dataset):
-
-```bash
-podman compose -p lancedb07 exec db python scripts/check_setup.py --dataset cohere
-```
-
-It compares the table with the CSV files and the ground truth and should finish with `PASS  cohere-small-100k`.
-
-**Step 7. Stop:**
+**Step 6. Stop:**
 
 ```bash
 db clean                              # empty the database
@@ -314,14 +305,15 @@ to one CSV layout that every group can load:
 **Query files.** Each dataset folder also has the input vectors (`inputs/`) and a test plan (`test_plan.txt`), so that all groups run
 the same queries with the same parameters. Section 6 explains how they were chosen. The test plans differ in one way:
 
-| Where | Queries in `test_plan.txt` | How to run the five measured queries |
-|---|---|---|
-| Course server (`~/ADB`) | only the measured ones: 1, 2, 4, 8, 11 | `db test cohere` |
-| Hugging Face (and `queries/` in this repository) | all 12, with their parameters | `db test cohere --queries 1,2,4,8,11` |
+| Where | Queries in `test_plan.txt`, run by `db test cohere` |
+|---|---|
+| Course server (`~/ADB`) | only the measured ones: 1, 2, 4, 8, 11 |
+| Hugging Face (and `queries/` in this repository) | all 12, with their parameters |
 
 We left all 12 queries on Hugging Face on purpose: anyone who wants to test other queries in the future already has the inputs and
-parameters for them. For this reason, **after downloading the data from Hugging Face you have to choose the queries yourself with
-`--queries`**. Without it, `db test` runs all 12.
+parameters for them. This means that with the downloaded data `db test cohere` runs all 12 queries, and only queries 1, 2, 4, 8
+and 11 are compared with section 8. To run only some of them, choose them yourself, for example
+`db test cohere --queries 1,2,4,8,11`.
 
 ### Schema (DDL as code in `scripts/ddl.py`)
 
@@ -354,10 +346,10 @@ Every dataset is loaded into the single table `vectors` with two columns:
 | `db load <dataset>` | fills the single table `vectors` with the dataset's `train.csv` (`scripts/load.py` in the db container: schema, 50 000-row batches, compaction, no index). Replaces any other loaded dataset. Short names: `cohere`, `nytimes`, `ccnews`, `glove` (full names also work) |
 | `db exec <query> <params...>` | runs the query on the data currently in the database (no dataset name) and prints the output |
 | `db clean` | drops the table |
-| `db test <dataset...\|all> [--plan FILE] [--keep] [--skip-q1] [--queries 2,4,8,11] [--tag NAME]` | measured cycle: `load` -> selected queries of `test_plan.txt` once (outputs not printed; `--queries` filters query numbers, `--skip-q1` skips Q1) -> `clean` (`--keep` skips it); prints a summary table and writes `results/test_<dataset>_<profile>_<time>.csv` |
+| `db test <dataset...\|all>` | measured cycle: `load` -> every query of the dataset's `test_plan.txt` once (outputs not printed) -> `clean`; prints a summary table and writes `results/test_<dataset>_<profile>_<time>.csv`. Optional: `--queries 2,4` runs only these queries, `--skip-q1` skips query 1, `--plan FILE` uses another plan, `--keep` skips `clean`, `--tag NAME` changes the profile name in the results |
 
 The test plan (`<dataset folder>/test_plan.txt`, shared by all groups) has one query per line, written as the parameters of `db exec`
-(paths relative to the dataset folder, `#` starts a comment). Our generated plans are in `queries/<dataset>/test_plan.txt` (`--plan`).
+(paths relative to the dataset folder, `#` starts a comment). Our generated plans are in `queries/<dataset>/test_plan.txt`.
 
 What we measure for each step:
 
@@ -472,7 +464,7 @@ All groups use the same input vectors and parameters. We generated them with `sc
 | `glove` | k = 10 | k = 20 | 0.650985 | k = 100, m = 200 |
 | `ccnews` | k = 10 | k = 20 | 0.25719 | k = 100, m = 200 |
 
-Ready-made inputs and commands for every dataset are in `queries/` ([queries/README.md](queries/README.md)); `db help` prints the usage.
+Ready-made inputs and commands for every dataset are stored in `queries/` ([queries/README.md](queries/README.md)) after generation, they were also published to HuggingFace with datasets so that all team have access to them; `db help` prints the usage.
 
 ## 7. Roles
 
@@ -683,21 +675,22 @@ The other seven queries are not part of the performance comparison. We ran them 
    left for the cache, so each scan has to read from disk again. CPU time there is much lower than latency, which means the
    database is mostly waiting.
 2. **One core used less CPU time on the three smaller datasets.** Total CPU time fell by 13–24% on `cohere`, 23–31% on
-   `nytimes` and 43–46% on `glove`. We think the threads spend time coordinating with each other when all 16 vCPUs are
-   available, but we did not test this.
+   `nytimes` and 43–46% on `glove`. The reason is most likely that the threads spend time coordinating with each other when all 16 vCPUs are
+   available. 
 3. **Query time follows the number of scans.** Queries 2, 5, 7 and 9 scan the table once (0.32–1.23 s without limits).
    Queries 3, 4, 6, 8 and 12 have 5 input vectors and take about 5 times as long. Query 11 makes 201 scans and takes about
    200 times as long. Query 10 only looks up ids and takes 12–21 ms.
 4. **Loading hardly depends on the CPU limit (0.90–1.02 times).** It runs mostly on one core anyway. On the two 768-dimension
-   datasets it was about 10% faster in Test Set 2, which also used smaller batches; we did not check why.
+   datasets it was about 10% faster in Test Set 2, which also used smaller batches.
 5. **Small measurement noise.** With one core, CPU time is sometimes a few percent higher than latency, because the
    container's health check (every 5 s) is counted too.
 
 ### 8.8 Example run
 
-Recorded on 29 December 2026 on a laptop (Apple M3, 8 cores, 16 GiB RAM, macOS 27.2, `lancedb==0.42.1`), **natively without
-containers** (see section 9.4) on `cohere-small-100k`. It shows what the commands print; do not compare its
-timings with the server results above. Long vectors are cut with `...`, and the extra columns (section 6) are removed.
+Recorded locally (not using server) on a laptop (Apple M3, 8 cores, 16 GiB RAM, macOS 27.2, `lancedb==0.42.1`) on `cohere-small-100k`. It shows what the
+commands print (without Podman logs); do not compare the timings with the server results above.
+
+**Single commands** (29 December 2026, without containers, see section 9.4). Long vectors are cut with `...`:
 
 ```text
 $ db load cohere
@@ -720,21 +713,122 @@ $ db exec 10 100 101
 
 $ db clean
 dropped table vectors (293.16 MB before clean)
-
-$ db test cohere --plan queries/cohere-small-100k/test_plan.txt --queries 1,2,4,8,11
-cohere-small-100k [unrestricted]
-step  query       time ms      cpu ms   disk MB  status  result
-load              8,413.8        13.3     293.2  ok
-exec  1          41,990.9   197,387.6            ok      passed (1000/1000 queries match exactly, recall@1000=0.999999, ...)
-exec  2              43.4       197.1            ok      10 vectors
-exec  4             193.5       989.1            ok      20 vectors
-exec  8             189.1       998.6            ok      5 stat lines
-exec  11          8,348.2    39,390.6            ok      6 vectors
-clean                 7.2         7.0     293.2  ok
 ```
 
-Without a container, CPU time is read from the server process tree, which misses the child process that loads the data, so
-the `cpu ms` of `load` is not meaningful here. The containers measure the whole cgroup.
+**The whole measured cycle** (30 December 2026, in the containers, Podman virtual machine with 4 CPUs and 8 GB, data from Hugging
+Face, so all 12 queries). The progress messages, the extra columns (section 6) and the `params` column are removed:
+
+```text
+zuzannajarlaczynska@zuzanna lancedb-benchmark % db test cohere
+>>>> Executing external compose provider "/usr/local/bin/docker-compose". Please see podman-compose(1) for how to disable this message. <<<<
+
+[+] run 2/2
+ ✔ Container lancedb07-db-1                       Healthy                                                                                                                                                                                                                                                                                                                                            0.0s
+ ✔ Container lancedb07-benchmark-run-df3921c346ba Created                                                                                                                                                                                                                                                                                                                                            0.0s
+===== db test cohere-small-100k (unrestricted): 12 queries from /data/cohere-small-100k/test_plan.txt =====
+load ...
+Q1 test.csv ground_truth.csv ...
+    ... 100/1000
+    ... 200/1000
+    ... 300/1000
+    ... 400/1000
+    ... 500/1000
+    ... 600/1000
+    ... 700/1000
+    ... 800/1000
+    ... 900/1000
+    ... 1000/1000
+Q2 inputs/vector.csv 10 ...
+Q3 inputs/set.csv 10 ...
+Q4 inputs/set.csv 20 ...
+Q5 inputs/vector.csv 0.235341 ...
+Q6 inputs/set.csv 0.235341 ...
+Q7 inputs/vector.csv 0.227959 0.237492 ...
+Q8 inputs/set.csv 0.235341 ...
+Q9 inputs/pair.csv ...
+Q10 100 109 ...
+Q11 2000 inputs/vector.csv 200 ...
+Q12 inputs/set.csv 10 ...
+clean ...
+
+cohere-small-100k [unrestricted]
+step  query       time ms      cpu ms  cores   disk MB     per s  status   result                       params
+load             15,451.1    16,588.0   1.07     293.2    6472.0  ok                                    train.csv
+exec  1         108,415.6   236,265.7   2.18                 9.2  ok       passed (1000/1000 queries match exactly, recall@1000=0.999999, ties=1, max_dist_err=7.2e-07, undefined=0) test.csv ground_truth.csv
+exec  2             149.5       305.1   2.04                      ok       10 vectors                   inputs/vector.csv 10
+exec  3             534.7     1,119.0   2.09                      ok       50 vectors                   inputs/set.csv 10
+exec  4             474.6     1,087.8   2.29                      ok       20 vectors                   inputs/set.csv 20
+exec  5             123.5       239.1   1.94                      ok       50 vectors                   inputs/vector.csv 0.235341
+exec  6             570.6     1,140.1    2.0                      ok       counts 28,92,93,12,95; 320 vectors inputs/set.csv 0.235341
+exec  7             115.6       244.9   2.12                      ok       41 vectors                   inputs/vector.csv 0.227959 0.237492
+exec  8             472.1     1,051.3   2.23                      ok       5 stat lines                 inputs/set.csv 0.235341
+exec  9             103.3       206.4    2.0                      ok       1 vector                     inputs/pair.csv
+exec  10              9.4         6.3   0.67                      ok       10 vectors                   100 109
+exec  11         19,561.3    44,348.5   2.27                      ok       6 vectors                    2000 inputs/vector.csv 200
+exec  12            497.3     1,108.8   2.23                      ok       1 vector                     inputs/set.csv 10
+clean                21.4         4.6   0.22     293.2            ok                                    
+results: /results/test_cohere-small-100k_unrestricted_20261230T075233Z.csv
+
+zuzannajarlaczynska@zuzanna lancedb-benchmark % LIMITED=1 db test cohere                                                                  
+
+>>>> Executing external compose provider "/usr/local/bin/docker-compose". Please see podman-compose(1) for how to disable this message. <<<<
+
+[+] up 2/2
+ ✔ Network lancedb07_default Created                                                                                                                                                                                                                                                                                                                                                0.0s
+ ✔ Container lancedb07-db-1  Started                                                                                                                                                                                                                                                                                                                                                0.2s
+>>>> Executing external compose provider "/usr/local/bin/docker-compose". Please see podman-compose(1) for how to disable this message. <<<<
+
+[+] run 2/2
+ ✔ Container lancedb07-db-1                       Healthy                                                                                                                                                                                                                                                                                                                           0.0s
+ ✔ Container lancedb07-benchmark-run-5dae1e305ebb Created                                                                                                                                                                                                                                                                                                                           0.0s
+===== db test cohere-small-100k (1cpu_2gb): 12 queries from /data/cohere-small-100k/test_plan.txt =====
+load ...
+Q1 test.csv ground_truth.csv ...
+    ... 100/1000
+    ... 200/1000
+    ... 300/1000
+    ... 400/1000
+    ... 500/1000
+    ... 600/1000
+    ... 700/1000
+    ... 800/1000
+    ... 900/1000
+    ... 1000/1000
+Q2 inputs/vector.csv 10 ...
+Q3 inputs/set.csv 10 ...
+Q4 inputs/set.csv 20 ...
+Q5 inputs/vector.csv 0.235341 ...
+Q6 inputs/set.csv 0.235341 ...
+Q7 inputs/vector.csv 0.227959 0.237492 ...
+Q8 inputs/set.csv 0.235341 ...
+Q9 inputs/pair.csv ...
+Q10 100 109 ...
+Q11 2000 inputs/vector.csv 200 ...
+Q12 inputs/set.csv 10 ...
+clean ...
+
+cohere-small-100k [1cpu_2gb]
+step  query       time ms      cpu ms  cores   disk MB     per s  status   result                       params
+load              8,418.5     8,078.3   0.96     293.2   11878.6  ok                                    train.csv
+exec  1         221,588.9   191,143.5   0.86                 4.5  ok       passed (1000/1000 queries match exactly, recall@1000=0.999998, ties=2, max_dist_err=7.2e-07, undefined=0) test.csv ground_truth.csv
+exec  2             223.6       191.3   0.86                      ok       10 vectors                   inputs/vector.csv 10
+exec  3           1,057.0       903.0   0.85                      ok       50 vectors                   inputs/set.csv 10
+exec  4           1,018.5       873.0   0.86                      ok       20 vectors                   inputs/set.csv 20
+exec  5             218.5       186.1   0.85                      ok       50 vectors                   inputs/vector.csv 0.235341
+exec  6           1,161.2     1,046.6    0.9                      ok       counts 28,92,93,12,95; 320 vectors inputs/set.csv 0.235341
+exec  7             232.6       198.9   0.86                      ok       41 vectors                   inputs/vector.csv 0.227959 0.237492
+exec  8           1,048.4       899.5   0.86                      ok       5 stat lines                 inputs/set.csv 0.235341
+exec  9             207.3       176.6   0.85                      ok       1 vector                     inputs/pair.csv
+exec  10              7.0         4.8   0.69                      ok       10 vectors                   100 109
+exec  11         44,832.4    39,130.2   0.87                      ok       6 vectors                    2000 inputs/vector.csv 200
+exec  12          1,007.3       865.6   0.86                      ok       1 vector                     inputs/set.csv 10
+clean                26.8        12.3   0.46     293.2            ok                                    
+results: /results/test_cohere-small-100k_1cpu_2gb_20261230T082349Z.csv
+zuzannajarlaczynska@zuzanna lancedb-benchmark % podman compose -p lancedb07 exec db python -c "import os; print(os.sched_getaffinity(1), open('/sys/fs/cgroup/memory.max').read())"
+>>>> Executing external compose provider "/usr/local/bin/docker-compose". Please see podman-compose(1) for how to disable this message. <<<<
+
+{0} 2147483648
+```
 
 ## 9. User manual and reproduction
 
@@ -779,14 +873,14 @@ saved inside the data folder. `db help` prints all commands.
 
 ```bash
 podman compose -p lancedb07 down                  # start from a stopped database
-db test cohere --queries 1,2,4,8,11
+db test cohere                                    # use --queries 1,2,4,8,11 if you want only the benchmark queries
 ```
 
 **Step 2. Test Set 2, 1 core and 2 GiB RAM.** The database has to be restarted to get the new limits:
 
 ```bash
 podman compose -p lancedb07 down
-LIMITED=1 db test cohere --queries 1,2,4,8,11
+LIMITED=1 db test cohere
 ```
 
 **Step 3. Check that the limits were applied** (while the container is still running):
@@ -807,9 +901,9 @@ when every row has the status `ok` and query 1 says `passed`.
 podman compose -p lancedb07 down
 ```
 
-For all four datasets replace `cohere` with `all`. `--queries` picks the five measured queries, because the test plans
-from Hugging Face list all 12 (section 5 explains why). To test other queries, change the list, for example `--queries 3,5,12`. The
-plans on the course server list only the five measured queries, so `--queries` can be left out there.
+For all four datasets replace `cohere` with `all`. `db test` runs every query in the test plan: all 12 with the data from
+Hugging Face, and only the five measured ones (1, 2, 4, 8, 11) on the course server. Section 5 explains why and how to choose the
+queries yourself. Section 8.8 shows the output of a full run.
 
 **What to expect.** On a laptop (Apple M3), query 1 on `cohere` took about 2 minutes without limits and 3 minutes with them.
 All datasets on the course server took 4 h 25 min without limits and 11 h 44 min with them. Your times will differ from
@@ -858,11 +952,10 @@ uv run db exec 2 queries/cohere-small-100k/inputs/vector.csv 10
 
 | Shortcoming | Effect | Possible fix |
 |---|---|---|
-| Every search scans the whole table, without AVX2 | 0.32–1.23 s per scan; query 1 on `glove` (10 000 scans) takes 2 h 34 min, or 3 h 12 min limited | Use an approximate index (IVF_PQ or HNSW) where recall >= 0.95 is enough, and a CPU with AVX2 with the standard package |
+| Every search scans the whole table, without AVX2 | 0.32–1.23 s per scan; query 1 on `glove` (10 000 scans) takes 2 h 34 min, or 3 h 12 min limited | Use an approximate index (IVF_PQ or HNSW) where recall >= 0.95 is enough, and a CPU with AVX2 with the standard package - it was not possible due to unified setup for all teams but would be beneficial in real-life scenario |
 | `ccnews` does not fit in the cache with 2 GiB RAM | queries are 14–24 times slower | Store vectors as `float16` (about half the size, around 726 MB), or give the container more memory |
 | Extra cores are not used efficiently (seen on `glove`) | one core needed 43–46% less CPU time than 16 vCPUs | Try limiting the number of LanceDB threads |
 | Loading builds large temporary strings | batches of 50 000 rows reach 2 GiB on `ccnews` | Parse the CSV vectors directly into Arrow; for now we use smaller batches |
 | Query 11 checks only the m nearest vectors | results outside these candidates are missed | Use a larger m; every extra candidate costs one more scan |
 | Each step is measured once, with a warm cache | we do not know the spread or the cold-cache times | Repeat each query several times and also test after clearing the cache |
 
-Insert and delete are not in the agreed list of queries, so we did not implement them.
