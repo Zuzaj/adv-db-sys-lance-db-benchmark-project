@@ -109,7 +109,8 @@ There are two ways to set it up: on your own computer (4.1), where the datasets 
 
 ### 4.1 On your own computer
 
-We use `cohere`, the smallest dataset (about 1 GB), so that everything can be checked quickly.
+We use `cohere`, the smallest dataset (about 1 GB), so that everything can be checked quickly. The other three datasets work the
+same way (see [Testing the other datasets](#testing-the-other-datasets)).
 
 **Step 1. Start Podman (macOS only).** Containers on macOS run in a virtual machine:
 
@@ -861,8 +862,8 @@ db exec 12 $C/inputs/set.csv 10                       # outlier among 5 vectors
 db clean
 ```
 
-Results go to standard output, so they can be saved with `> out.txt`. The parameters for the other datasets are in
-[queries/README.md](queries/README.md). You can also use your own input file: one vector per line, numbers separated by commas,
+Results go to standard output, so they can be saved with `> out.txt`. The parameters for the other datasets are in their
+test plans (see [Testing the other datasets](#testing-the-other-datasets)). You can also use your own input file: one vector per line, numbers separated by commas,
 saved inside the data folder. `db help` prints all commands.
 
 ### 9.2 Reproducing the measurements
@@ -901,9 +902,45 @@ when every row has the status `ok` and query 1 says `passed`.
 podman compose -p lancedb07 down
 ```
 
-For all four datasets replace `cohere` with `all`. `db test` runs every query in the test plan: all 12 with the data from
-Hugging Face, and only the five measured ones (1, 2, 4, 8, 11) on the course server. Section 5 explains why and how to choose the
-queries yourself. Section 8.8 shows the output of a full run.
+`db test` runs every query in the test plan: all 12 with the data from Hugging Face, and only the five measured ones (1, 2, 4, 8, 11)
+on the course server. Section 5 explains why and how to choose the queries yourself. Section 8.8 shows the output of a full run.
+
+#### Testing the other datasets
+
+The steps are the same as for `cohere`, only the dataset name changes:
+
+| Short name | Name for the download | `train.csv` | Course server, no limits | Course server, 1 core and 2 GiB |
+|---|---|---|---|---|
+| `cohere` | `cohere-small-100k` | 0.96 GB | 7 min | 14 min |
+| `nytimes` | `nytimes-256-angular` | 1.0 GB | 74 min | 103 min |
+| `glove` | `glove-200-angular` | 3.0 GB | 2 h 38 min | 3 h 17 min |
+| `ccnews` | `ccnews-nomic-768-normalized` | 5.2 GB | 26 min | 6 h 30 min |
+
+The times are for one `db test` with the five measured queries. Most of it is query 1.
+
+On your own computer, download the dataset first (not needed on the course server), then run both test sets:
+
+```bash
+DATASET=glove-200-angular podman compose -p lancedb07 --profile download run --rm download
+podman compose -p lancedb07 down
+db test glove
+podman compose -p lancedb07 down
+LIMITED=1 db test glove
+```
+
+All four at once: use `DATASET=all` for the download (about 20 GB of free disk space is needed) and `db test all` for the test.
+
+To run single queries on another dataset, load it and take the parameters from its test plan. Each line is a query number and its
+parameters, and the file paths are relative to the dataset folder:
+
+```bash
+db load glove
+cat $D/glove-200-angular/test_plan.txt
+db exec 2 $D/glove-200-angular/inputs/vector.csv 10
+db exec 5 $D/glove-200-angular/inputs/vector.csv 0.650985
+```
+
+`$D` is the data folder set at the start of this section.
 
 **What to expect.** On a laptop (Apple M3), query 1 on `cohere` took about 2 minutes without limits and 3 minutes with them.
 All datasets on the course server took 4 h 25 min without limits and 11 h 44 min with them. Your times will differ from
