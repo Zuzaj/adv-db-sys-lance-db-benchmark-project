@@ -685,7 +685,7 @@ The other seven queries are not part of the performance comparison. We ran them 
 5. **Small measurement noise.** With one core, CPU time is sometimes a few percent higher than latency, because the
    container's health check (every 5 s) is counted too.
 
-### 8.8 Example run
+### 8.8 Example run (local)
 
 Recorded locally (not using server) on a laptop (Apple M3, 8 cores, 16 GiB RAM, macOS 27.2, `lancedb==0.42.1`) on `cohere-small-100k`. It shows what the
 commands print (without Podman logs); do not compare the timings with the server results above.
